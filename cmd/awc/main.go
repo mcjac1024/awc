@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/mcjac1024/awc/internal/harness/claude"
 	"github.com/mcjac1024/awc/internal/harness/codex"
 	"github.com/mcjac1024/awc/internal/harness/pi"
+	"github.com/mcjac1024/awc/internal/probe"
 )
 
 // buildVersion is injected at build time: -ldflags "-X main.buildVersion=<tag>".
@@ -31,6 +33,7 @@ var buildVersion = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
+	showProbe := flag.Bool("probe", false, "print detected CLI providers as JSON and exit")
 	admin := flag.String("listen", "127.0.0.1:8787", "local maintenance page address (multi-executor mode)")
 	base := flag.String("url", "", "AutoWonder HTTP(S) base URL")
 	id := flag.Int64("executor-id", 0, "registered executor ID")
@@ -78,6 +81,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *showProbe {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(map[string]any{"platform": probe.PlatformName(), "providers": probe.All(ctx)}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	backends := map[string]harness.Backend{daemon.PiHarness: pi.Backend{Binary: *piBinary}, daemon.CodexHarness: codex.Backend{Binary: *binary}, daemon.ClaudeHarness: claude.Backend{Binary: *claudeBinary}}
 	backend, ok := backends[*provider]
 	if !ok {
