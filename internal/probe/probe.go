@@ -139,7 +139,11 @@ func Resolve(ctx context.Context, name string) (string, error) {
 func versionOf(ctx context.Context, path string) string {
 	cctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, path, "--version").Output()
+	cmd := exec.CommandContext(cctx, path, "--version")
+	// A CLI that hangs past the timeout may leave a child holding stdout; without
+	// WaitDelay the read blocks until that child exits and discovery stalls.
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

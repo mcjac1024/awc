@@ -26,6 +26,24 @@ tar -C dist -czf dist/awc-$(go env GOOS)-$(go env GOARCH).tar.gz awc
 
 发布：推送 `v*` 标签，或手动触发 `release` workflow。产物见 Releases。
 
+## 单一根目录
+
+客户端产生的所有内容都在这一个目录下（`AWC_ROOT`，默认 `~/.aw-r<实例ID>`，无实例时 `~/.awc`）：
+
+```
+$AWC_ROOT/
+├── bin/awc                 # 软链 → releases/<digest>/bin/awc
+├── releases/<digest>/...   # 不可变安装，保留上一版用于回滚
+├── config.json             # 0600
+├── state/                  # 执行器状态、会话、产物
+├── logs/                   # 轮转日志
+└── run/                    # pid、双开锁
+```
+
+不写全局 bin 目录、不写 `~/Library/Application Support`、不在二进制旁边留文件。整棵目录 0700。
+
+覆盖：`AWC_ROOT=/some/dir` 或 `AUTOWONDER_MANAGED_ROOT=/some/dir`。
+
 ## 用法（M0 形态）
 
 ```sh

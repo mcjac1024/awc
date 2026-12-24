@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mcjac1024/awc/internal/appdirs"
 	aw "github.com/mcjac1024/awc/internal/autowonder"
 	"github.com/mcjac1024/awc/internal/daemon"
 	"github.com/mcjac1024/awc/internal/executor"
@@ -128,12 +129,17 @@ func main() {
 		}
 		return
 	}
+	// Everything this client writes lives under a single root; no state beside
+	// the binary and no per-user config directory.
+	layout, err := appdirs.Resolve("")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		log.Fatal(err)
+	}
 	if *state == "" {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			log.Fatal(err)
-		}
-		*state = filepath.Join(dir, "autowonder-switch")
+		*state = layout.State()
 	}
 	if *public != "" {
 		u, err := url.Parse(*public)
