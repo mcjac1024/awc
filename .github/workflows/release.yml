@@ -15,15 +15,17 @@ permissions:
 
 jobs:
   build:
+    # Pure-Go cross compilation: every target builds on Linux, so the release
+    # never waits on scarce macOS runners.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { goos: darwin, goarch: arm64, runner: macos-latest }
-          - { goos: darwin, goarch: amd64, runner: macos-latest }
-          - { goos: linux, goarch: arm64, runner: ubuntu-latest }
-          - { goos: linux, goarch: amd64, runner: ubuntu-latest }
-    runs-on: ${{ matrix.runner }}
+          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
