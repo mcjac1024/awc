@@ -25,14 +25,32 @@ import (
 	"github.com/mcjac1024/awc/internal/harness/claude"
 	"github.com/mcjac1024/awc/internal/harness/codex"
 	"github.com/mcjac1024/awc/internal/harness/pi"
+	"github.com/mcjac1024/awc/internal/managed"
 	"github.com/mcjac1024/awc/internal/probe"
 )
+
+// runManaged performs first-contact against the platform and exits. Long-lived
+// supervision (desired-state convergence, worker launch) is the next stage.
+func runManaged(ctx context.Context, serverURL, ticket string) {
+	if serverURL == "" || ticket == "" {
+		log.Fatal("-managed requires -server-url and -connect <registration ticket>")
+	}
+	ack, err := managed.Connect(ctx, serverURL, ticket, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		log.Fatalf("managed connect failed: %v", err)
+	}
+	fmt.Printf("admission=%s lifecycle=%s desiredRevision=%d pending=%d\n",
+		ack.Admission, ack.Lifecycle, int64(ack.DesiredRevision), len(ack.Pending))
+}
 
 // buildVersion is injected at build time: -ldflags "-X main.buildVersion=<tag>".
 var buildVersion = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
+	managedMode := flag.Bool("managed", false, "enroll this machine as a managed runtime, report inventory, then exit")
+	serverURL := flag.String("server-url", "", "platform base URL for -managed")
+	connectFlag := flag.String("connect", "", "[deprecated] alias for -connect 0")
 	showProbe := flag.Bool("probe", false, "print detected CLI providers as JSON and exit")
 	admin := flag.String("listen", "127.0.0.1:8787", "local maintenance page address (multi-executor mode)")
 	base := flag.String("url", "", "AutoWonder HTTP(S) base URL")
@@ -81,6 +99,10 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *managedMode {
+		runManaged(ctx, *serverURL, *connectFlag)
+		return
+	}
 	if *showProbe {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")

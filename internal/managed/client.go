@@ -109,6 +109,16 @@ func (c *Client) Register(ctx context.Context, requestID, osName, archName strin
 	return out, nil
 }
 
+// Adopt claims manager ownership for this epoch. The platform bumps the epoch
+// and returns the fence; without it inventory is rejected (managerEpoch must be
+// positive before presence is recorded).
+func (c *Client) Adopt(ctx context.Context, expectedEpoch Decimal) (ControlFence, error) {
+	var out ControlFence
+	body := map[string]any{"expectedEpoch": expectedEpoch}
+	err := c.do(ctx, http.MethodPost, "/api/runtime-control/v1/adopt", body, &out)
+	return out, err
+}
+
 // Inventory reports lifecycle and (optionally) a readiness proof.
 func (c *Client) Inventory(ctx context.Context, report InventoryReport) (InventoryAck, error) {
 	var out InventoryAck
