@@ -1,6 +1,7 @@
-// Package appdirs keeps every artifact this client produces under one root.
-// Nothing is written outside it: no global bin directory, no per-user config
-// directory, no temporary state beside the binary.
+// Package appdirs keeps every artifact this client produces under one root,
+// with one subdirectory per runtime instance. Nothing is written outside it:
+// no global bin directory, no per-user config directory, no state beside the
+// binary.
 package appdirs
 
 import (
@@ -9,55 +10,81 @@ import (
 	"path/filepath"
 )
 
-// Layout is the single directory tree the client owns.
+// RootName is the single directory this client owns.
+const RootName = ".awc"
+
+// Layout is the directory tree for one root and, optionally, one instance.
 //
-//	$AWC_ROOT/
-//	├── bin/awc                 symlink to releases/<digest>/bin/awc
-//	├── releases/<digest>/...   immutable installs, kept for rollback
-//	├── config.json             0600
-//	├── state/                  executor state, sessions, published artifacts
-//	├── logs/                   rotating logs
-//	└── run/                    pid file, double-start lock
+//	~/.awc/
+//	├── bin/awc                      symlink to releases/<digest>/bin/awc
+//	├── releases/<digest>/...        immutable installs, kept for rollback
+//	├── logs/                        rotating logs (shared)
+//	└── instances/
+//	    ├── 123/
+//	    │   ├── config.json          0600
+//	    │   ├── state/               executor state, sessions, artifacts
+//	    │   └── run/                 pid file, double-start lock
+//	    └── 456/
 type Layout struct {
 	Root string
+	// Instance names the per-instance directory. Empty resolves to "local",
+	// which keeps a single unmanaged executor self-contained.
+	Instance string
 }
 
 // Resolve picks the root. Precedence: AWC_ROOT, then the platform's
-// AUTOWONDER_MANAGED_ROOT, then ~/.aw-r<instance>, then ~/.awc.
+// AUTOWONDER_MANAGED_ROOT, then ~/.awc.
 func Resolve(instanceID string) (Layout, error) {
+	name := instanceID
+	if name == "" {
+		name = "local"
+	}
 	for _, env := range []string{"AWC_ROOT", "AUTOWONDER_MANAGED_ROOT"} {
 		if value := os.Getenv(env); value != "" {
 			abs, err := filepath.Abs(value)
 			if err != nil {
 				return Layout{}, fmt.Errorf("%s: %w", env, err)
 			}
-			return Layout{Root: abs}, nil
+			return Layout{Root: abs, Instance: name}, nil
 		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Layout{}, fmt.Errorf("resolve home directory: %w", err)
 	}
-	if instanceID != "" {
-		return Layout{Root: filepath.Join(home, ".aw-r"+instanceID)}, nil
-	}
-	return Layout{Root: filepath.Join(home, ".awc")}, nil
+	return Layout{Root: filepath.Join(home, RootName), Instance: name}, nil
 }
 
-func (l Layout) Bin() string      { return filepath.Join(l.Root, "bin") }
-func (l Layout) Releases() string { return filepath.Join(l.Root, "releases") }
-func (l Layout) Config() string   { return filepath.Join(l.Root, "config.json") }
-func (l Layout) State() string    { return filepath.Join(l.Root, "state") }
-func (l Layout) Logs() string     { return filepath.Join(l.Root, "logs") }
-func (l Layout) Run() string      { return filepath.Join(l.Root, "run") }
+// Bin holds the launcher symlink shared by every instance.
+func (l Layout) Bin() string { return filepath.Join(l.Root, "bin") }
 
-// Ensure creates the tree with 0700 so credentials in config.json and state
-// are not readable by other users.
+// Releases holds immutable installs shared by every instance.
+func (l Layout) Releases() string { return filepath.Join(l.Root, "releases") }
+
+// Logs is shared: one place to look when several instances run.
+func (l Layout) Logs() string { return filepath.Join(l.Root, "logs") }
+
+// InstanceDir isolates per-instance state so two instances never share a
+// credential or a session directory.
+func (l Layout) InstanceDir() string {
+	name := l.Instance
+	if name == "" {
+		name = "local"
+	}
+	return filepath.Join(l.Root, "instances", name)
+}
+
+func (l Layout) Config() string { return filepath.Join(l.InstanceDir(), "config.json") }
+func (l Layout) State() string  { return filepath.Join(l.InstanceDir(), "state") }
+func (l Layout) Run() string    { return filepath.Join(l.InstanceDir(), "run") }
+
+// Ensure creates the tree with 0700 so credentials and state are not readable
+// by other users.
 func (l Layout) Ensure() error {
 	if l.Root == "" {
 		return fmt.Errorf("empty root")
 	}
-	for _, dir := range []string{l.Root, l.Bin(), l.Releases(), l.State(), l.Logs(), l.Run()} {
+	for _, dir := range []string{l.Root, l.Bin(), l.Releases(), l.Logs(), l.InstanceDir(), l.State(), l.Run()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}

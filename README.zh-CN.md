@@ -28,21 +28,25 @@ tar -C dist -czf dist/awc-$(go env GOOS)-$(go env GOARCH).tar.gz awc
 
 ## 单一根目录
 
-客户端产生的所有内容都在这一个目录下（`AWC_ROOT`，默认 `~/.aw-r<实例ID>`，无实例时 `~/.awc`）：
+客户端产生的所有内容都在一个 `~/.awc` 下，多实例各占一个子目录：
 
 ```
-$AWC_ROOT/
-├── bin/awc                 # 软链 → releases/<digest>/bin/awc
-├── releases/<digest>/...   # 不可变安装，保留上一版用于回滚
-├── config.json             # 0600
-├── state/                  # 执行器状态、会话、产物
-├── logs/                   # 轮转日志
-└── run/                    # pid、双开锁
+~/.awc/
+├── bin/awc                      # 软链 → releases/<digest>/bin/awc（共享）
+├── releases/<digest>/...        # 不可变安装，保留上一版用于回滚（共享）
+├── logs/                        # 轮转日志（共享）
+└── instances/
+    ├── 123/
+    │   ├── config.json          # 0600
+    │   ├── state/               # 执行器状态、会话、产物
+    │   └── run/                 # pid、双开锁
+    └── 456/
 ```
 
-不写全局 bin 目录、不写 `~/Library/Application Support`、不在二进制旁边留文件。整棵目录 0700。
+二进制与发布版本共享，**凭据与运行状态按实例隔离**（两个实例不会共用同一个 token 或会话目录）。
+不写全局 bin 目录、不写 `~/Library/Application Support`、不在二进制旁边留文件。整棵树 0700。
 
-覆盖：`AWC_ROOT=/some/dir` 或 `AUTOWONDER_MANAGED_ROOT=/some/dir`。
+覆盖：`AWC_ROOT=/some/dir`；实例目录由 `AWC_INSTANCE_ID` 决定（缺省 `local`）。
 
 ## 用法（M0 形态）
 

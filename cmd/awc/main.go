@@ -131,7 +131,7 @@ func main() {
 	}
 	// Everything this client writes lives under a single root; no state beside
 	// the binary and no per-user config directory.
-	layout, err := appdirs.Resolve("")
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
 	if err != nil {
 		log.Fatal(err)
 	}
