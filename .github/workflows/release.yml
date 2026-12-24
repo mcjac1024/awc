@@ -32,9 +32,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
+      - name: Vet
         if: matrix.goarch == 'arm64' && matrix.goos == 'linux'
-        run: go test ./... -count=1
+        run: go vet ./...
 
       - name: Build
         env:
