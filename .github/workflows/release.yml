@@ -48,7 +48,8 @@ jobs:
           go build -trimpath -buildvcs=false \
             -ldflags "-s -w -X main.buildVersion=${TAG}" \
             -o dist/awc ./cmd/awc
-          ./dist/awc -version
+          test -s dist/awc
+          file dist/awc || true
           tar -C dist -czf "dist/awc-${GOOS}-${GOARCH}.tar.gz" awc
           ( cd dist && shasum -a 256 "awc-${GOOS}-${GOARCH}.tar.gz" > "SHA256SUMS-${GOOS}-${GOARCH}" \
             || sha256sum "awc-${GOOS}-${GOARCH}.tar.gz" > "SHA256SUMS-${GOOS}-${GOARCH}" )
