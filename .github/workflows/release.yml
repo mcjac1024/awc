@@ -1,0 +1,97 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish (e.g. v0.1.0); defaults to run number"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64, runner: macos-latest }
+          - { goos: darwin, goarch: amd64, runner: macos-latest }
+          - { goos: linux, goarch: arm64, runner: ubuntu-latest }
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        if: matrix.goarch == 'arm64' && matrix.goos == 'linux'
+        run: go test ./... -count=1
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.buildVersion=${TAG}" \
+            -o dist/awc ./cmd/awc
+          ./dist/awc -version
+          tar -C dist -czf "dist/awc-${GOOS}-${GOARCH}.tar.gz" awc
+          ( cd dist && shasum -a 256 "awc-${GOOS}-${GOARCH}.tar.gz" > "SHA256SUMS-${GOOS}-${GOARCH}" \
+            || sha256sum "awc-${GOOS}-${GOARCH}.tar.gz" > "SHA256SUMS-${GOOS}-${GOARCH}" )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: awc-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/awc-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+            dist/SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Flatten and checksum
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find dist -type f \( -name '*.tar.gz' -o -name 'SHA256SUMS-*' \) -exec cp {} out/ \;
+          cd out
+          rm -f SHA256SUMS
+          cat SHA256SUMS-* > SHA256SUMS
+          rm -f SHA256SUMS-*
+          # machine-readable manifest consumed by awc-install.sh
+          sha256sum *.tar.gz | awk '{print "{\"file\":\"" $2 "\",\"sha256\":\"" $1 "\"}"}' | paste -sd, - | sed 's/^/[/;s/$/]/' > checksums.json
+          ls -l
+          cat checksums.json
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "awc $TAG" --target "$GITHUB_SHA"
+          fi
+          gh release upload "$TAG" out/* --clobber
