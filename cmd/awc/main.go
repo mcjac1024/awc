@@ -48,6 +48,11 @@ func runManaged(ctx context.Context, serverURL, ticket string) {
 var buildVersion = "dev"
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if dispatch(ctx, os.Args[1:]) {
+		return
+	}
 	showVersion := flag.Bool("version", false, "print version and exit")
 	managedMode := flag.Bool("managed", false, "enroll this machine as a managed runtime, report inventory, then exit")
 	serverURL := flag.String("server-url", "", "platform base URL for -managed")
@@ -98,8 +103,6 @@ func main() {
 		fmt.Printf("awc %s (%s/%s)\n", buildVersion, runtime.GOOS, runtime.GOARCH)
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if *managedMode {
 		runManaged(ctx, *serverURL, *connectFlag)
 		return

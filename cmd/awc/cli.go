@@ -1,0 +1,397 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mcjac1024/awc/internal/appdirs"
+	"github.com/mcjac1024/awc/internal/managed"
+	"github.com/mcjac1024/awc/internal/probe"
+)
+
+// dispatch handles subcommands and the platform's connect form. It returns
+// true when the process is finished (the caller returns from main).
+// A legacy flag invocation is left untouched so `awc -harness pi ...` keeps
+// working for single-executor use.
+func dispatch(ctx context.Context, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "connect":
+		return connect(ctx, args[1:])
+	case "install":
+		return install(args[1:])
+	case "status":
+		return status()
+	case "stop":
+		return stop()
+	case "logs":
+		return showLogs(args[1:])
+	case "doctor":
+		return doctor(ctx)
+	case "start":
+		return start(args[1:])
+	}
+	if strings.HasPrefix(args[0], "-") {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
+	fmt.Fprint(os.Stderr, usageText)
+	os.Exit(2)
+	return true
+}
+
+const usageText = `awc — AutoWonder client
+
+  awc install [--root DIR] [--source PATH]   安装/切换版本（写 ~/.awc）
+  awc connect --server-url URL --token TOKEN 托管模式（注册、上报、常驻）
+  awc connect --ws-url URL --token TOKEN --executor-id ID --provider pi
+                                             执行器模式（直连平台）
+  awc start|stop|status|logs|doctor          进程与诊断
+  awc -probe | -version                      探测本机 CLI / 版本
+`
+
+// connect normalizes the platform's connect form. Executor mode is rewritten
+// into the legacy flag set; managed mode runs the runtime-control loop.
+func connect(ctx context.Context, args []string) bool {
+	opts := map[string]string{}
+	for i := range args {
+		if !strings.HasPrefix(args[i], "--") {
+			continue
+		}
+		key := strings.TrimPrefix(args[i], "--")
+		if eq := strings.IndexByte(key, '='); eq >= 0 {
+			opts[key[:eq]] = key[eq+1:]
+			continue
+		}
+		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			opts[key] = args[i+1]
+			i++
+		}
+	}
+	token := opts["token"]
+	if token == "" {
+		token = os.Getenv("AUTOWONDER_TOKEN")
+	}
+	if token == "" {
+		log.Fatal("connect requires --token or AUTOWONDER_TOKEN")
+	}
+
+	if serverURL := opts["server-url"]; serverURL != "" {
+		instance := opts["runtime-instance-id"]
+		os.Setenv("AWC_INSTANCE_ID", instance)
+		layout, err := appdirs.Resolve(instance)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := layout.Ensure(); err != nil {
+			log.Fatal(err)
+		}
+		report, err := managed.RunLoop(ctx, managed.LoopOptions{
+			ServerURL: serverURL,
+			Ticket:    token,
+			OS:        osName(),
+			Arch:      archName(),
+			Instance:  instance,
+			Interval:  15 * time.Second,
+			Providers: probe.All,
+		})
+		if err != nil {
+			log.Fatalf("managed runtime failed: %v", err)
+		}
+		fmt.Printf("admission=%s lifecycle=%s desiredRevision=%d\n", report.Admission, report.Lifecycle, int64(report.DesiredRevision))
+		return true
+	}
+
+	// Executor mode: hand the legacy flag set what it expects.
+	wsURL := opts["ws-url"]
+	if wsURL == "" {
+		log.Fatal("connect requires --server-url (managed) or --ws-url (executor)")
+	}
+	base := strings.TrimSuffix(strings.TrimSuffix(wsURL, "/ws/executor"), "/")
+	provider := opts["provider"]
+	if provider == "" {
+		provider = "codex"
+	}
+	executorID, err := strconv.ParseInt(opts["executor-id"], 10, 64)
+	if err != nil || executorID <= 0 {
+		log.Fatal("connect requires --executor-id")
+	}
+	os.Setenv("AUTOWONDER_TOKEN", token)
+	os.Setenv("AWC_INSTANCE_ID", opts["runtime-instance-id"])
+	os.Args = []string{os.Args[0],
+		"-url", base,
+		"-executor-id", strconv.FormatInt(executorID, 10),
+		"-harness", provider,
+	}
+	if v := opts["max-tasks"]; v != "" {
+		os.Args = append(os.Args, "-capacity", v)
+	}
+	if v := opts["pi"]; v != "" {
+		os.Args = append(os.Args, "-pi", v)
+	}
+	if v := opts["state-dir"]; v != "" {
+		os.Args = append(os.Args, "-state-dir", v)
+	}
+	return false
+}
+
+// install places this binary into the shared releases tree and points bin/awc
+// at it, so every instance uses one launcher and rollback is a symlink flip.
+func install(args []string) bool {
+	root, source := "", ""
+	for i := range args {
+		switch args[i] {
+		case "--root":
+			if i+1 < len(args) {
+				root = args[i+1]
+				i++
+			}
+		case "--source":
+			if i+1 < len(args) {
+				source = args[i+1]
+				i++
+			}
+		}
+	}
+	if root != "" {
+		os.Setenv("AWC_ROOT", root)
+	}
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		log.Fatal(err)
+	}
+	if source == "" {
+		source, err = os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	sum, err := fileSHA256(source)
+	if err != nil {
+		log.Fatal(err)
+	}
+	digest := sum[:16]
+	releaseDir := filepath.Join(layout.Releases(), digest, "bin")
+	if err := os.MkdirAll(releaseDir, 0o700); err != nil {
+		log.Fatal(err)
+	}
+	target := filepath.Join(releaseDir, "awc")
+	if err := copyExecutable(source, target); err != nil {
+		log.Fatal(err)
+	}
+	link := filepath.Join(layout.Bin(), "awc")
+	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+		log.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("installed %s -> %s\n", digest, link)
+	return true
+}
+
+func start(args []string) bool {
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		log.Fatal(err)
+	}
+	if pid, ok := runningPID(layout.Run()); ok {
+		fmt.Printf("already running pid=%d\n", pid)
+		return true
+	}
+	if len(args) == 0 {
+		log.Fatal("start requires the connect arguments, e.g. awc start connect --server-url ...")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	logFile, err := os.OpenFile(filepath.Join(layout.Logs(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer logFile.Close()
+	cmd := exec.Command(self, args...)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Env = append(os.Environ(), "AWC_INSTANCE_ID="+os.Getenv("AWC_INSTANCE_ID"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		log.Fatal(err)
+	}
+	pidPath := filepath.Join(layout.Run(), "awc.pid")
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("started pid=%d log=%s\n", cmd.Process.Pid, filepath.Join(layout.Logs(), "daemon.log"))
+	return true
+}
+
+func stop() bool {
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	pid, ok := runningPID(layout.Run())
+	if !ok {
+		fmt.Println("not running")
+		return true
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = process.Signal(syscall.SIGTERM)
+	for range 60 {
+		if !processAlive(pid) {
+			_ = os.Remove(filepath.Join(layout.Run(), "awc.pid"))
+			fmt.Printf("stopped pid=%d\n", pid)
+			return true
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	_ = process.Signal(syscall.SIGKILL)
+	fmt.Printf("killed pid=%d\n", pid)
+	return true
+}
+
+func status() bool {
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	pid, ok := runningPID(layout.Run())
+	if ok {
+		fmt.Printf("running pid=%d root=%s instance=%s\n", pid, layout.Root, layout.InstanceDir())
+		return true
+	}
+	fmt.Printf("stopped root=%s instance=%s\n", layout.Root, layout.InstanceDir())
+	return true
+}
+
+func showLogs(args []string) bool {
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	lines := "200"
+	for i := range args {
+		if args[i] == "-n" && i+1 < len(args) {
+			lines = args[i+1]
+			i++
+		}
+	}
+	out, err := exec.Command("tail", "-n", lines, filepath.Join(layout.Logs(), "daemon.log")).Output()
+	if err != nil {
+		log.Fatal(err)
+	}
+	os.Stdout.Write(out)
+	return true
+}
+
+func doctor(ctx context.Context) bool {
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("root          %s\n", layout.Root)
+	fmt.Printf("instance dir  %s\n", layout.InstanceDir())
+	if pid, ok := runningPID(layout.Run()); ok {
+		fmt.Printf("process       running pid=%d\n", pid)
+	} else {
+		fmt.Println("process       stopped")
+	}
+	names := make([]string, 0, len(probe.Descriptors))
+	for _, d := range probe.Descriptors {
+		names = append(names, d.Name)
+	}
+	fmt.Printf("providers     %s\n", strings.Join(names, " "))
+	for _, p := range probe.All(ctx) {
+		state := "unavailable"
+		if p.Available {
+			state = p.Version
+			if state == "" {
+				state = "available"
+			}
+		}
+		fmt.Printf("  %-7s %-11s %s\n", p.Name, state, p.Path)
+	}
+	return true
+}
+
+func runningPID(runDir string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(runDir, "awc.pid"))
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	if !processAlive(pid) {
+		return 0, false
+	}
+	return pid, true
+}
+
+func processAlive(pid int) bool {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return process.Signal(syscall.Signal(0)) == nil
+}
+
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func copyExecutable(source, target string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func osName() string { return runtime.GOOS }
+
+func archName() string { return runtime.GOARCH }

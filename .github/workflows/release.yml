@@ -38,6 +38,12 @@ jobs:
         if: matrix.goarch == 'arm64' && matrix.goos == 'linux'
         run: go vet ./...
 
+      - name: Test (deterministic packages only)
+        if: matrix.goarch == 'arm64' && matrix.goos == 'linux'
+        # internal/taskhooks and other suites need real CLIs on the machine, so
+        # the gate covers the packages this fork owns.
+        run: go test ./internal/probe/ ./internal/managed/ ./internal/appdirs/ -count=1
+
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}
