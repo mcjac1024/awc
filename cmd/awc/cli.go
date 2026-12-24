@@ -122,6 +122,9 @@ func connect(ctx context.Context, args []string) bool {
 		log.Fatal("connect requires --server-url (managed) or --ws-url (executor)")
 	}
 	base := strings.TrimSuffix(strings.TrimSuffix(wsURL, "/ws/executor"), "/")
+	// The daemon needs an HTTP(S) origin; the platform hands out ws(s)://.
+	base = strings.Replace(base, "wss://", "https://", 1)
+	base = strings.Replace(base, "ws://", "http://", 1)
 	provider := opts["provider"]
 	if provider == "" {
 		provider = "codex"

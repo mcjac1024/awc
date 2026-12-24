@@ -86,10 +86,59 @@ type process struct {
 	stop context.CancelFunc
 }
 
+// baseFlags is the isolation set the harness wants. Distributions differ in
+// which of these exist (omp 19 dropped --no-prompt-templates and --no-mcp), so
+// the set is intersected with what the binary advertises before launch.
+var baseFlags = []string{"--offline", "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-mcp"}
+
+var flagCache sync.Map // binary -> map[string]bool
+
+// supportedFlags keeps only the base flags the binary understands. A binary
+// whose --help cannot be read gets the base set unchanged: failing open on the
+// isolation flags is better than refusing to start.
+func supportedFlags(b Backend) []string {
+	if cached, ok := flagCache.Load(b.Binary); ok {
+		if known, ok := cached.(map[string]bool); ok && len(known) > 0 {
+			return intersect(baseFlags, known)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := b.command(ctx, "--help").CombinedOutput()
+	if err != nil {
+		return baseFlags
+	}
+	known := map[string]bool{}
+	for _, field := range strings.Fields(string(out)) {
+		if strings.HasPrefix(field, "--") {
+			known[field] = true
+		}
+	}
+	flagCache.Store(b.Binary, known)
+	return intersect(baseFlags, known)
+}
+
+func intersect(want []string, known map[string]bool) []string {
+	if len(known) == 0 {
+		return want
+	}
+	kept := make([]string, 0, len(want))
+	for _, flag := range want {
+		// Value-taking flags stay: only the isolation switches are optional.
+		if !strings.HasPrefix(flag, "--no-") && flag != "--offline" {
+			kept = append(kept, flag)
+			continue
+		}
+		if known[flag] {
+			kept = append(kept, flag)
+		}
+	}
+	return kept
+}
+
 func (b Backend) start(ctx context.Context, dir, bridge string, args ...string) (*process, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	flags := []string{"--offline", "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-mcp"}
-	cmd := b.command(ctx, append(flags, args...)...)
+	cmd := b.command(ctx, append(supportedFlags(b), args...)...)
 	cmd.Dir = dir
 	if bridge != "" {
 		cmd.Env = append(cmd.Env, "AUTOWONDER_PI_BRIDGE="+bridge)
