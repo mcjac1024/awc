@@ -14,11 +14,14 @@ import (
 // LoopOptions configures the long-lived managed runtime.
 type LoopOptions struct {
 	ServerURL string
-	Ticket    string
-	OS        string
-	Arch      string
-	Instance  string
-	Interval  time.Duration
+	// Release is this client's build, reported so the platform can show and
+	// compare the version a machine actually runs.
+	Release  string
+	Ticket   string
+	OS       string
+	Arch     string
+	Instance string
+	Interval time.Duration
 	// StateDir persists the manager credential so a restart does not need the
 	// one-shot registration ticket again.
 	StateDir  string
@@ -122,7 +125,7 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 		ack, err := client.Inventory(ctx, InventoryReport{
 			ManagerEpoch:     fence.ManagerEpoch,
 			ObservedRevision: fence.DesiredRevision,
-			ObservedRelease:  "",
+			ObservedRelease:  opts.Release,
 			LifecycleState:   "READY",
 			ResourceSummary:  ResourceSummary(providers),
 		})

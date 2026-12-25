@@ -71,6 +71,7 @@ func runtimeResume(ctx context.Context, args []string) bool {
 		StateDir:  layout.State(),
 		Interval:  15 * time.Second,
 		Providers: probe.All,
+		Release:   buildVersion,
 	})
 	if err != nil {
 		log.Fatalf("managed runtime failed: %v", err)
