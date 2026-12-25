@@ -95,7 +95,8 @@ func (p *Profile) validate() error {
 	}
 	u.Path, u.RawPath = basePath, ""
 	p.platformBase = u.String()
-	if _, err := aw.New(aw.Config{BaseURL: p.platformBase, ExecutorID: p.ID, Token: p.Token, Capacity: p.Capacity}); err != nil {
+	if _, err := aw.New(aw.Config{BaseURL: p.platformBase, ExecutorID: p.ID, Token: p.Token, Capacity: p.Capacity,
+		WorkerGeneration: managedGenerationFromEnv()}); err != nil {
 		return err
 	}
 	u.Scheme = "ws" + strings.TrimPrefix(u.Scheme, "http")

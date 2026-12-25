@@ -1,0 +1,281 @@
+package managed
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// WorkerProcess is one managed executor: a child `awc connect` that owns the
+// executor websocket and the local CLI it drives. The manager never speaks the
+// executor protocol itself, so a worker crash cannot wedge the control loop.
+type WorkerProcess struct {
+	ExecutorID   Decimal
+	Generation   Decimal
+	ConfigRef    string
+	ConfigSha256 string
+	ConfigVer    Decimal
+	Provider     string
+	DataRoot     string
+	StartedAt    time.Time
+	PID          int
+	State        string
+}
+
+type workerChild struct {
+	proc    WorkerProcess
+	cmd     *exec.Cmd
+	cancel  context.CancelFunc
+	done    chan struct{}
+	restart int
+}
+
+// Supervisor reconciles the desired binding list with running child processes.
+// It is driven once per inventory tick; there is no second control loop.
+type Supervisor struct {
+	Binary     string
+	ServerURL  string
+	InstallID  string
+	Root       string
+	Log        func(string, ...any)
+	ProviderOf func(providerID string) string
+
+	mu      sync.Mutex
+	running map[int64]*workerChild
+}
+
+// cliName is the executable each harness drives.
+func cliName(harness string) string {
+	switch harness {
+	case "pi":
+		return "omp"
+	case "claude":
+		return "claude"
+	case "codex":
+		return "codex"
+	default:
+		return harness
+	}
+}
+
+// lookupCLI resolves a coding CLI even when the manager runs under launchd or
+// systemd, whose PATH does not include the user's package-manager directories.
+func lookupCLI(harness string) string {
+	name := cliName(harness)
+	if path, err := exec.LookPath(name); err == nil {
+		return path
+	}
+	home, _ := os.UserHomeDir()
+	candidates := []string{
+		filepath.Join("/opt/homebrew/bin", name),
+		filepath.Join("/usr/local/bin", name),
+		filepath.Join(home, ".local", "bin", name),
+		filepath.Join(home, "bin", name),
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// providerFlag maps the platform's provider id onto the CLI selector the
+// executor harness expects, and the flag that carries the local binary path.
+func providerLaunch(providerID string) (harness string, flag string) {
+	switch providerID {
+	case "pi":
+		return "pi", "--pi"
+	case "claude":
+		return "claude", "--claude"
+	case "codex":
+		return "codex", "--codex"
+	default:
+		return providerID, ""
+	}
+}
+
+// Reconcile starts missing workers and stops workers whose binding disappeared.
+// It returns the snapshots of the workers that are alive after the pass.
+func (s *Supervisor) Reconcile(ctx context.Context, client *Client, snapshot DesiredSnapshot) []WorkerProcess {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running == nil {
+		s.running = map[int64]*workerChild{}
+	}
+	logf := s.Log
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+
+	want := map[int64]BindingSpec{}
+	for _, binding := range snapshot.Bindings {
+		if strings.EqualFold(binding.DesiredState, "STOPPED") {
+			continue
+		}
+		want[int64(binding.ExecutorID)] = binding
+	}
+
+	// Stop workers whose binding was removed or stopped.
+	for id, child := range s.running {
+		if _, ok := want[id]; ok {
+			continue
+		}
+		logf("worker %d: binding removed, stopping", id)
+		child.cancel()
+		delete(s.running, id)
+	}
+
+	var alive []WorkerProcess
+	for id, binding := range want {
+		child, ok := s.running[id]
+		if ok && child.proc.ConfigRef == binding.ConfigRef {
+			if child.cmd.ProcessState == nil {
+				alive = append(alive, child.proc)
+				continue
+			}
+			logf("worker %d: exited, restarting", id)
+			delete(s.running, id)
+		}
+		started, err := s.start(ctx, client, binding)
+		if err != nil {
+			logf("worker %d: start failed: %v", id, err)
+			continue
+		}
+		s.running[id] = started
+		alive = append(alive, started.proc)
+	}
+	return alive
+}
+
+func (s *Supervisor) start(ctx context.Context, client *Client, binding BindingSpec) (*workerChild, error) {
+	auth, err := client.BindingAuthorization(ctx, binding.ExecutorID, binding.ConfigRef)
+	if err != nil {
+		return nil, err
+	}
+	harness, binaryFlag := providerLaunch(auth.ProviderIdentity.ProviderID)
+	if harness == "" {
+		harness = binding.ProviderID
+	}
+
+	root := filepath.Join(s.Root, "workers", fmt.Sprint(int64(binding.ExecutorID)))
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(root, "worker.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+
+	wsURL := strings.Replace(s.ServerURL, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL = strings.TrimSuffix(wsURL, "/") + "/ws/executor"
+
+	args := []string{"connect",
+		"--ws-url", wsURL,
+		"--token", auth.Credential,
+		"--executor-id", fmt.Sprint(int64(binding.ExecutorID)),
+		"--provider", harness,
+		"--memory-mode", "platform",
+		"--max-tasks", "4",
+	}
+	if binaryFlag != "" {
+		path := s.ProviderOf(harness)
+		if path == "" {
+			path = lookupCLI(harness)
+		}
+		if path == "" {
+			logFile.Close()
+			return nil, fmt.Errorf("%s CLI not found on this machine", cliName(harness))
+		}
+		args = append(args, binaryFlag, path)
+	}
+	for _, option := range launchOptions(auth.Config) {
+		args = append(args, option[0], option[1])
+	}
+
+	workerCtx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(workerCtx, s.Binary, args...)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Env = append(os.Environ(),
+		"AWC_INSTANCE_ID=worker-"+fmt.Sprint(int64(binding.ExecutorID)),
+		"AWC_ROOT="+root,
+		"AWC_WORKER_GENERATION="+fmt.Sprint(int64(auth.WorkerGeneration)),
+	)
+	if err := cmd.Start(); err != nil {
+		cancel()
+		logFile.Close()
+		return nil, err
+	}
+	child := &workerChild{
+		proc: WorkerProcess{
+			ExecutorID:   binding.ExecutorID,
+			Generation:   auth.WorkerGeneration,
+			ConfigRef:    auth.ConfigRef,
+			ConfigSha256: auth.ConfigSha256,
+			ConfigVer:    auth.ConfigVersion,
+			Provider:     harness,
+			DataRoot:     root,
+			StartedAt:    time.Now(),
+			PID:          cmd.Process.Pid,
+			State:        "IDLE",
+		},
+		cmd:    cmd,
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+		logFile.Close()
+		close(child.done)
+	}()
+	s.Log("worker %d: started pid=%d provider=%s", int64(binding.ExecutorID), cmd.Process.Pid, harness)
+	return child, nil
+}
+
+// launchOptions converts the platform's frozen launch config into CLI flags.
+// Only the documented keys are forwarded; anything else is left to the CLI's
+// own configuration rather than guessed into a flag.
+func launchOptions(raw json.RawMessage) [][2]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var config struct {
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		ContextWindow   string `json:"contextWindow"`
+	}
+	if json.Unmarshal(raw, &config) != nil {
+		return nil
+	}
+	var out [][2]string
+	if config.Model != "" {
+		out = append(out, [2]string{"--model", config.Model})
+		if config.ReasoningEffort != "" {
+			out = append(out, [2]string{"--reasoning-effort", config.ReasoningEffort})
+		}
+		if config.ContextWindow != "" {
+			out = append(out, [2]string{"--context-window", config.ContextWindow})
+		}
+	}
+	return out
+}
+
+// StopAll terminates every child; used when the manager shuts down.
+func (s *Supervisor) StopAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, child := range s.running {
+		s.Log("worker %d: stopping", id)
+		child.cancel()
+	}
+	s.running = map[int64]*workerChild{}
+}

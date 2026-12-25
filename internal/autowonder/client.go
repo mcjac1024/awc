@@ -21,6 +21,10 @@ type Config struct {
 	Hostname   string
 	Capacity   int // Zero omits the handshake parameter.
 	HTTPClient *http.Client
+	// WorkerGeneration marks a managed worker. The platform authenticates those
+	// against the binding's generation instead of the legacy executor token, so a
+	// managed worker must send it or its websocket is closed as unauthenticated.
+	WorkerGeneration int64
 }
 type Client struct {
 	hook            EventHook
@@ -29,6 +33,7 @@ type Client struct {
 	token, hostname string
 	capacity        int
 	http            http.Client
+	generation      int64
 }
 
 func New(c Config) (*Client, error) {
@@ -49,7 +54,7 @@ func New(c Config) (*Client, error) {
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = strings.TrimRight(u.RawPath, "/")
-	return &Client{c.EventHook, *u, c.ExecutorID, c.Token, c.Hostname, c.Capacity, h}, nil
+	return &Client{c.EventHook, *u, c.ExecutorID, c.Token, c.Hostname, c.Capacity, h, c.WorkerGeneration}, nil
 }
 
 type Session struct {
@@ -69,6 +74,9 @@ func (c *Client) Dial(ctx context.Context) (*Session, error) {
 	}
 	if c.capacity != 0 {
 		q.Set("maxConcurrentDispatches", strconv.Itoa(c.capacity))
+	}
+	if c.generation > 0 {
+		q.Set("workerGeneration", strconv.FormatInt(c.generation, 10))
 	}
 	u.RawQuery = q.Encode()
 	conn, res, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{HTTPClient: &c.http})

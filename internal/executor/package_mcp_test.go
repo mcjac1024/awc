@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/mcjac1024/awc/internal/harness"
 	"github.com/mcjac1024/awc/internal/harness/codex"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func echoMCP() *mcp.Server {

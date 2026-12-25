@@ -30,6 +30,11 @@ type LoopOptions struct {
 	// The launcher uses it to persist the manager credential before handing the
 	// long-lived supervision to a service manager.
 	Once bool
+	// Binary is the awc executable used for worker children; defaults to os.Executable.
+	Binary string
+	// CLIPath is the local coding CLI the workers drive (omp/claude/codex).
+	// Empty lets each child resolve it from its own PATH.
+	CLIPath string
 	// Log receives progress lines; defaults to stderr.
 	Log func(string, ...any)
 }
@@ -119,6 +124,27 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 
 	ticker := time.NewTicker(opts.Interval)
 	defer ticker.Stop()
+	// The manager only reconciles on ticks: no second control loop can race the
+	// platform's desired revision.
+	var supervisor *Supervisor
+	if !opts.Once {
+		binary := opts.Binary
+		if binary == "" {
+			binary, _ = os.Executable()
+		}
+		supervisor = &Supervisor{
+			Binary:    binary,
+			ServerURL: opts.ServerURL,
+			InstallID: state.InstallationID,
+			Root:      filepath.Join(opts.StateDir, ".."),
+			Log:       logf,
+			ProviderOf: func(string) string {
+				return opts.CLIPath
+			},
+		}
+		defer supervisor.StopAll()
+	}
+	var workers []WorkerProcess
 	var report LoopReport
 	for {
 		providers := opts.Providers(ctx)
@@ -137,12 +163,11 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 		} else {
 			report = LoopReport{Admission: ack.Admission, Lifecycle: ack.Lifecycle, DesiredRevision: ack.DesiredRevision}
 			if snapshot, err := client.Desired(ctx, ack.DesiredRevision, ""); err == nil {
-				logf("desired revision=%d bindings=%d tombstones=%d",
-					int64(snapshot.Revision), len(snapshot.Bindings), len(snapshot.Tombstones))
-				for _, b := range snapshot.Bindings {
-					logf("  binding executor=%d agent=%d provider=%s state=%s",
-						int64(b.ExecutorID), int64(b.AgentID), b.ProviderID, b.DesiredState)
+				if supervisor != nil {
+					workers = supervisor.Reconcile(ctx, client, snapshot)
 				}
+				logf("desired revision=%d bindings=%d workers=%d",
+					int64(snapshot.Revision), len(snapshot.Bindings), len(workers))
 			}
 		}
 		if opts.Once {

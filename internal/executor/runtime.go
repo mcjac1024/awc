@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -81,6 +82,13 @@ func (r *runtime) provider() string {
 func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sources map[string]string, opts ...FileOptions) error {
 	if cfg.Capacity == 0 {
 		cfg.Capacity = 1
+	}
+	// A managed worker must present its binding generation; the platform rejects
+	// the legacy executor handshake for managed bindings.
+	if cfg.WorkerGeneration == 0 {
+		if generation, err := strconv.ParseInt(os.Getenv("AWC_WORKER_GENERATION"), 10, 64); err == nil && generation > 0 {
+			cfg.WorkerGeneration = generation
+		}
 	}
 	c, err := aw.New(cfg)
 	if err != nil {

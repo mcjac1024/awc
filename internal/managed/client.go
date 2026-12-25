@@ -133,6 +133,36 @@ func (c *Client) Status(ctx context.Context) (map[string]any, error) {
 	return out, err
 }
 
+// BindingAuthorization is the worker credential and immutable configuration the
+// platform issues for one managed binding. The credential is the executor token
+// a worker uses on /ws/executor.
+type BindingAuthorization struct {
+	ExecutorID       Decimal         `json:"executorId"`
+	WorkerGeneration Decimal         `json:"workerGeneration"`
+	Credential       string          `json:"credential"`
+	ConfigVersion    Decimal         `json:"configVersion"`
+	ConfigRef        string          `json:"configRef"`
+	ConfigSha256     string          `json:"configSha256"`
+	Config           json.RawMessage `json:"config"`
+	ProviderIdentity struct {
+		ProviderID string `json:"providerId"`
+	} `json:"providerIdentity"`
+}
+
+// BindingAuthorization fetches the current worker credential for one binding.
+// configRef pins the observation to the exact configuration the manager applied.
+func (c *Client) BindingAuthorization(ctx context.Context, executorID Decimal, configRef string) (BindingAuthorization, error) {
+	query := url.Values{}
+	query.Set("nativeTransportProtocol", "v1")
+	if configRef != "" {
+		query.Set("configRef", configRef)
+	}
+	var out BindingAuthorization
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/api/runtime-control/v1/bindings/%d/authorization?%s",
+		int64(executorID), query.Encode()), nil, &out)
+	return out, err
+}
+
 // Desired fetches the binding snapshot for one revision.
 func (c *Client) Desired(ctx context.Context, revision Decimal, pageToken string) (DesiredSnapshot, error) {
 	query := url.Values{}

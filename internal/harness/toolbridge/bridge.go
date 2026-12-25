@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/mcjac1024/awc/internal/harness"
 	"github.com/mcjac1024/awc/internal/sandbox"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type platformInput struct {
