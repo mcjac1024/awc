@@ -44,6 +44,8 @@ func dispatch(ctx context.Context, args []string) bool {
 		return doctor(ctx)
 	case "start":
 		return start(args[1:])
+	case "runtime":
+		return runtimeCmd(ctx, args[1:])
 	}
 	if strings.HasPrefix(args[0], "-") {
 		return false
@@ -60,6 +62,8 @@ const usageText = `awc — AutoWonder client
   awc connect --server-url URL --token TOKEN 托管模式（注册、上报、常驻）
   awc connect --ws-url URL --token TOKEN --executor-id ID --provider pi
                                              执行器模式（直连平台）
+  awc runtime enroll --bootstrap-url URL [--ticket-stdin] [--package-file TARBALL]
+                                             平台下发的安装脚本入口（官方 launcherPath 契约）
   awc start|stop|status|logs|doctor          进程与诊断
   awc -probe | -version                      探测本机 CLI / 版本
 `
@@ -106,6 +110,7 @@ func connect(ctx context.Context, args []string) bool {
 			OS:        osName(),
 			Arch:      archName(),
 			Instance:  instance,
+			StateDir:  layout.State(),
 			Interval:  15 * time.Second,
 			Providers: probe.All,
 		})
@@ -398,3 +403,77 @@ func copyExecutable(source, target string) error {
 func osName() string { return runtime.GOOS }
 
 func archName() string { return runtime.GOARCH }
+
+// runtimeCmd implements the launcher contract the platform's bootstrap script
+// uses: it receives the one-shot registration ticket on stdin and then hands
+// the machine to the managed supervision loop.
+func runtimeCmd(ctx context.Context, args []string) bool {
+	if len(args) == 0 || args[0] != "enroll" {
+		fmt.Fprint(os.Stderr, "usage: awc runtime enroll --bootstrap-url URL [--ticket-stdin] [--package-file TARBALL]\n")
+		os.Exit(2)
+	}
+	opts := map[string]string{}
+	flags := map[string]bool{}
+	for i := 1; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "--") {
+			continue
+		}
+		key := strings.TrimPrefix(args[i], "--")
+		if eq := strings.IndexByte(key, '='); eq >= 0 {
+			opts[key[:eq]] = key[eq+1:]
+			continue
+		}
+		if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+			opts[key] = args[i+1]
+			i++
+			continue
+		}
+		flags[key] = true
+	}
+	serverURL := opts["bootstrap-url"]
+	if serverURL == "" {
+		serverURL = os.Getenv("AWC_BOOTSTRAP_URL")
+	}
+	if serverURL == "" {
+		log.Fatal("runtime enroll requires --bootstrap-url")
+	}
+	ticket := opts["ticket"]
+	if flags["ticket-stdin"] || ticket == "" {
+		line, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<16))
+		if err != nil {
+			log.Fatalf("read ticket: %v", err)
+		}
+		ticket = strings.TrimSpace(string(line))
+	}
+	if ticket == "" {
+		log.Fatal("runtime enroll requires a registration ticket on stdin or --ticket")
+	}
+	if instance := opts["runtime-instance-id"]; instance != "" {
+		os.Setenv("AWC_INSTANCE_ID", instance)
+	}
+	if tarball := opts["package-file"]; tarball != "" {
+		install([]string{"--source", tarball})
+	}
+	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := layout.Ensure(); err != nil {
+		log.Fatal(err)
+	}
+	report, err := managed.RunLoop(ctx, managed.LoopOptions{
+		ServerURL: serverURL,
+		Ticket:    ticket,
+		OS:        osName(),
+		Arch:      archName(),
+		Instance:  os.Getenv("AWC_INSTANCE_ID"),
+		StateDir:  layout.State(),
+		Interval:  15 * time.Second,
+		Providers: probe.All,
+	})
+	if err != nil {
+		log.Fatalf("managed runtime failed: %v", err)
+	}
+	fmt.Printf("admission=%s lifecycle=%s desiredRevision=%d\n", report.Admission, report.Lifecycle, int64(report.DesiredRevision))
+	return true
+}
