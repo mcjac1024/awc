@@ -187,6 +187,12 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 				}
 				logf("desired revision=%d bindings=%d workers=%d",
 					int64(snapshot.Revision), len(snapshot.Bindings), len(workers))
+				// Follow the platform's desired revision. The next inventory must
+				// report the revision we actually reconciled, or dispatch rejects us
+				// with observed_revision != desired_revision and work stays deferred.
+				if snapshot.Revision > fence.DesiredRevision {
+					fence.DesiredRevision = snapshot.Revision
+				}
 			}
 		}
 		if opts.Once {
