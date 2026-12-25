@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -167,6 +169,57 @@ func connect(ctx context.Context, args []string) bool {
 	return false
 }
 
+// extractRelease unpacks a release archive into a temporary directory and
+// returns the binary inside it. Only a single regular awc member is accepted:
+// an archive is untrusted input, so nothing else may land on disk.
+func extractRelease(archive string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "awc-release-")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	file, err := os.Open(archive)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	defer gz.Close()
+	tarReader := tar.NewReader(gz)
+	for {
+		header, err := tarReader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			cleanup()
+			return "", func() {}, err
+		}
+		if header.Typeflag != tar.TypeReg || filepath.Base(header.Name) != "awc" || header.Size > 1<<30 {
+			continue
+		}
+		out, err := os.OpenFile(filepath.Join(dir, "awc"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+		if err != nil {
+			cleanup()
+			return "", func() {}, err
+		}
+		if _, err := io.Copy(out, tarReader); err != nil {
+			out.Close()
+			cleanup()
+			return "", func() {}, err
+		}
+		out.Close()
+		return filepath.Join(dir, "awc"), cleanup, nil
+	}
+	cleanup()
+	return "", func() {}, fmt.Errorf("%s: no awc binary in archive", archive)
+}
+
 // install places this binary into the shared releases tree and points bin/awc
 // at it, so every instance uses one launcher and rollback is a symlink flip.
 func install(args []string) bool {
@@ -200,6 +253,16 @@ func install(args []string) bool {
 		if err != nil {
 			log.Fatal(err)
 		}
+	}
+	// Published releases ship as awc-<os>-<arch>.tar.gz; installing the archive
+	// itself used to write it where the binary belongs and leave a broken link.
+	if strings.HasSuffix(source, ".tar.gz") {
+		unpacked, cleanup, err := extractRelease(source)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer cleanup()
+		source = unpacked
 	}
 	sum, err := fileSHA256(source)
 	if err != nil {
