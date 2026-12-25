@@ -63,6 +63,14 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 	if err != nil {
 		return LoopReport{}, err
 	}
+	// resume needs no arguments: the enrolled machine already knows where it
+	// registered, so a restart is one word on the command line.
+	if opts.ServerURL == "" {
+		opts.ServerURL = state.ServerURL
+	}
+	if opts.ServerURL == "" {
+		return LoopReport{}, fmt.Errorf("server URL unknown: pass --server-url or enroll first")
+	}
 
 	// The stored manager credential is reused; otherwise the one-shot
 	// registration ticket authorizes enrollment.

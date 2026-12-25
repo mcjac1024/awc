@@ -48,6 +48,8 @@ func dispatch(ctx context.Context, args []string) bool {
 		return runtimeCmd(ctx, args[1:])
 	case "service":
 		return serviceCmd(ctx, args[1:])
+	case "restart":
+		return serviceCmd(ctx, append([]string{"restart"}, args[1:]...))
 	}
 	if strings.HasPrefix(args[0], "-") {
 		return false
@@ -69,6 +71,8 @@ const usageText = `awc — AutoWonder client
   awc runtime resume --server-url URL        从已保存的凭据继续（服务管理器用）
   awc service install|start|stop|status|uninstall [--instance ID] [--server-url URL]
                                              交给 launchd/systemd 常驻，关终端不停
+  awc restart [--instance ID]                重启已在跑的运行时（等同 service restart）
+  awc logs [-f] [-n N]                       看当前实例日志，-f 跟随
   awc start|stop|status|logs|doctor          进程与诊断
   awc -probe | -version                      探测本机 CLI / 版本
 `
@@ -298,8 +302,8 @@ func status() bool {
 		return true
 	}
 	state := serviceState(layout.Instance)
-	if strings.HasPrefix(state, "running") {
-		fmt.Printf("running instance=%s via=%s state=%q log=%s\n", layout.Instance, supervisorName(), state, instanceLog(layout))
+	if serviceRunning(state) {
+		fmt.Printf("%s instance=%s via=%s state=%q log=%s\n", servicePhase(state), layout.Instance, supervisorName(), state, instanceLog(layout))
 		return true
 	}
 	if state != "" {

@@ -143,6 +143,24 @@ func serviceState(instance string) string {
 	return ""
 }
 
+// serviceRunning reports a supervisor state that is alive or on its way up.
+// launchd reports "spawn scheduled" between bootstrap and exec, which is not a
+// stop: treating it as one makes `restart` look like it killed the runtime.
+func serviceRunning(state string) bool {
+	return strings.HasPrefix(state, "running") ||
+		strings.Contains(state, "pid=") ||
+		state == "spawn scheduled" ||
+		state == "starting"
+}
+
+// servicePhase is the word a reader expects for that state.
+func servicePhase(state string) string {
+	if strings.HasPrefix(state, "running") || strings.Contains(state, "pid=") {
+		return "running"
+	}
+	return "starting"
+}
+
 // launchdState reads the top-level `state` and the first `pid` of a
 // `launchctl print` dump. Nested per-process blocks repeat "state = active";
 // the job's own state is the first one, and it is the one that matters.

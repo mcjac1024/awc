@@ -82,7 +82,7 @@ func runtimeResume(ctx context.Context, args []string) bool {
 // serviceCmd replaces a foreground runtime with a supervised one.
 func serviceCmd(ctx context.Context, args []string) bool {
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, "usage: awc service install|start|stop|status|uninstall [--server-url URL]\n")
+		fmt.Fprint(os.Stderr, "usage: awc service install|start|restart|stop|status|uninstall [--instance ID] [--server-url URL]\n")
 		os.Exit(2)
 	}
 	action := args[0]
@@ -155,8 +155,11 @@ func launchdService(action string, layout appdirs.Layout, instance, serverURL st
 		return cmd.Run()
 	}
 	switch action {
-	case "install", "start":
-		if action == "install" || !fileExists(plist) {
+	case "install", "start", "restart":
+		// Rewrite the unit on install, on restart that names a new server, and
+		// when it is missing. A bare restart keeps the existing unit: its
+		// environment is what makes the runtime reach the platform at all.
+		if action == "install" || (action == "restart" && serverURL != "") || !fileExists(plist) {
 			if err := os.MkdirAll(filepath.Dir(plist), 0o700); err != nil {
 				log.Fatal(err)
 			}
@@ -195,7 +198,18 @@ func launchdService(action string, layout appdirs.Layout, instance, serverURL st
 		if err := run("launchctl", "bootstrap", domain, plist); err != nil {
 			log.Fatalf("launchctl bootstrap: %v", err)
 		}
-		fmt.Printf("service %s started instance=%s log=%s\n", serviceLabel(instance), instance, filepath.Join(layout.Logs(), instance+".log"))
+		verb := "started"
+		if action == "restart" {
+			verb = "restarted"
+		}
+		// bootstrap returns before exec, so report the settled state instead of
+		// whatever launchd happened to be doing in that instant.
+		logPath := filepath.Join(layout.Logs(), instance+".log")
+		state := waitForService(instance, 5*time.Second)
+		fmt.Printf("service %s %s instance=%s state=%q log=%s\n", serviceLabel(instance), verb, instance, state, logPath)
+		if !serviceRunning(state) {
+			fmt.Fprintf(os.Stderr, "warning: %s is not running yet; see %s\n", serviceLabel(instance), logPath)
+		}
 	case "stop":
 		if err := run("launchctl", "bootout", target); err != nil {
 			log.Fatalf("launchctl bootout: %v", err)
@@ -278,6 +292,15 @@ func systemdService(action string, layout appdirs.Layout, instance, serverURL st
 			log.Fatalf("systemctl disable: %v", err)
 		}
 		fmt.Printf("service %s stopped\n", name)
+	case "restart":
+		if !fileExists(unit) {
+			fmt.Fprintf(os.Stderr, "service %s is not installed\n\ninstall it with the command from the runtime instance page, then retry\n", name)
+			os.Exit(2)
+		}
+		if err := run("restart", name); err != nil {
+			log.Fatalf("systemctl restart: %v", err)
+		}
+		fmt.Printf("service %s restarted instance=%s\n", name, instance)
 	case "status":
 		_ = exec.Command("systemctl", "--user", "status", "--no-pager", name).Run()
 		out, _ := exec.Command("systemctl", "--user", "is-active", name).Output()
@@ -294,6 +317,19 @@ func systemdService(action string, layout appdirs.Layout, instance, serverURL st
 		os.Exit(2)
 	}
 	return true
+}
+
+// waitForService polls the supervisor until the job is up, so a restart does
+// not report the transient "spawn scheduled" as its result.
+func waitForService(instance string, timeout time.Duration) string {
+	deadline := time.Now().Add(timeout)
+	for {
+		state := serviceState(instance)
+		if strings.HasPrefix(state, "running") || time.Now().After(deadline) {
+			return state
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func fileExists(path string) bool {
