@@ -3,6 +3,7 @@ package autowonder
 import (
 	"context"
 	"errors"
+	"log"
 
 	"net/http"
 	"net/url"
@@ -138,9 +139,18 @@ func (s *Session) Receive(ctx context.Context) (Incoming, error) {
 	msg, err := decodeForExecutor(data, s.executorID)
 	s.hook.frame("received", data, err)
 	if err != nil {
+		log.Printf("frame decode failed: %v; raw=%s", err, truncateForLog(data))
 		return nil, &handlerError{err}
 	}
 	return msg, nil
+}
+
+func truncateForLog(data []byte) string {
+	const max = 300
+	if len(data) <= max {
+		return string(data)
+	}
+	return string(data[:max]) + "…"
 }
 
 // Serve runs one authenticated identity until disconnect or cancellation. The owner

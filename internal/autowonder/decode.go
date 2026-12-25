@@ -3,7 +3,31 @@ package autowonder
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
+
+// flexID accepts an executor id encoded either as a JSON number or as a decimal
+// string. The platform sends strings on managed frames (e.g. TASK_ADMISSION_PREPARE)
+// and numbers on legacy dispatch frames, so a strict int64 breaks the managed ones.
+type flexID int64
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	var n int64
+	if err := json.Unmarshal(b, &n); err == nil {
+		*f = flexID(n)
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*f = flexID(v)
+		return nil
+	}
+	return fmt.Errorf("invalid executorId encoding")
+}
 
 // Unknown messages retain the original JSON so newer servers can add frame types.
 type Unknown struct {
@@ -20,19 +44,21 @@ func Decode(data []byte) (Incoming, error) {
 
 func decodeForExecutor(data []byte, expectedID int64) (Incoming, error) {
 	var header struct {
-		ExecutorID *int64 `json:"executorId"`
-		Type       string `json:"type"`
+		ExecutorID *flexID `json:"executorId"`
+		Type       string  `json:"type"`
 	}
 	if err := json.Unmarshal(data, &header); err != nil {
 		return nil, err
 	}
-	if expectedID > 0 && header.ExecutorID != nil && *header.ExecutorID != expectedID {
+	if expectedID > 0 && header.ExecutorID != nil && int64(*header.ExecutorID) != expectedID {
 		return nil, fmt.Errorf("message addressed to another executor")
 	}
 	var msg Incoming
 	switch header.Type {
 	case "":
 		return nil, fmt.Errorf("missing message type")
+	case "TASK_ADMISSION_PREPARE":
+		msg = new(TaskAdmissionPrepare)
 	case "TASK_DISPATCH":
 		msg = new(TaskDispatch)
 	case "TASK_RESULT_ACK":

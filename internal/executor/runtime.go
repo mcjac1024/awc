@@ -53,6 +53,7 @@ type runtime struct {
 	sources                            map[string]string
 	ctx                                context.Context
 	client                             *aw.Client
+	workerToken                        string
 	backend                            harness.Backend
 	pending                            *aw.Outbox
 	dir, version, started, model, base string
@@ -100,7 +101,7 @@ func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sour
 	}
 	owned, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	r := &runtime{hook: cfg.EventHook, shutdown: cancel, executorID: cfg.ExecutorID, base: cfg.BaseURL, sources: sources, client: c, ctx: owned, backend: b, capacity: cfg.Capacity, started: time.Now().UTC().Format(time.RFC3339Nano), tasks: map[int64]*job{}, turns: map[int64]*job{}}
+	r := &runtime{hook: cfg.EventHook, shutdown: cancel, executorID: cfg.ExecutorID, base: cfg.BaseURL, sources: sources, client: c, workerToken: cfg.Token, ctx: owned, backend: b, capacity: cfg.Capacity, started: time.Now().UTC().Format(time.RFC3339Nano), tasks: map[int64]*job{}, turns: map[int64]*job{}}
 	if b, ok := b.(interface{ Executable() string }); ok {
 		r.codexBinary = b.Executable()
 	}
@@ -159,6 +160,7 @@ func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sour
 	}
 	if err = errors.Join(
 		aw.On(r.Endpoint, r.task), aw.On(r.Endpoint, r.handoffResult), aw.On(r.Endpoint, r.queueCleanup),
+		aw.On(r.Endpoint, r.admissionPrepare),
 		aw.On(r.Endpoint, r.turn), aw.On(r.Endpoint, r.answer),
 		aw.On(r.Endpoint, r.cancelTurn),
 		aw.On(r.Endpoint, r.catalog),

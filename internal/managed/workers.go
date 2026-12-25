@@ -45,6 +45,9 @@ type Supervisor struct {
 	Root       string
 	Log        func(string, ...any)
 	ProviderOf func(providerID string) string
+	// ManagerCredential lets each worker attest admissions itself
+	// (POST /admissions/prepared requires the manager principal, not the worker one).
+	ManagerCredential string
 
 	mu      sync.Mutex
 	running map[int64]*workerChild
@@ -209,6 +212,7 @@ func (s *Supervisor) start(ctx context.Context, client *Client, binding BindingS
 		"AWC_INSTANCE_ID=worker-"+fmt.Sprint(int64(binding.ExecutorID)),
 		"AWC_ROOT="+root,
 		"AWC_WORKER_GENERATION="+fmt.Sprint(int64(auth.WorkerGeneration)),
+		"AWC_MANAGER_CREDENTIAL="+s.ManagerCredential,
 	)
 	if err := cmd.Start(); err != nil {
 		cancel()

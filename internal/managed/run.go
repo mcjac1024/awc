@@ -138,11 +138,12 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 			binary, _ = os.Executable()
 		}
 		supervisor = &Supervisor{
-			Binary:    binary,
-			ServerURL: opts.ServerURL,
-			InstallID: state.InstallationID,
-			Root:      filepath.Join(opts.StateDir, ".."),
-			Log:       logf,
+			Binary:            binary,
+			ServerURL:         opts.ServerURL,
+			InstallID:         state.InstallationID,
+			Root:              filepath.Join(opts.StateDir, ".."),
+			Log:               logf,
+			ManagerCredential: state.ManagerCredential,
 			ProviderOf: func(string) string {
 				return opts.CLIPath
 			},
