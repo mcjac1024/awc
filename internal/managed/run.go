@@ -3,6 +3,7 @@ package managed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,6 +38,10 @@ type LoopOptions struct {
 	CLIPath string
 	// Log receives progress lines; defaults to stderr.
 	Log func(string, ...any)
+	// RequireInstallProof mirrors the platform's require-install-proof setting.
+	// When false the client does not attempt the signed install transaction;
+	// the instance is admitted on inventory alone.
+	RequireInstallProof bool
 }
 
 // LoopReport is what the caller prints when the loop exits.
@@ -144,6 +149,20 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 		}
 		defer supervisor.StopAll()
 	}
+	// A first install must be proven before the instance can be admitted: the
+	// platform only dispatches once commitRevision>0. Do it once, up front.
+	if opts.RequireInstallProof && !opts.Once && supervisor != nil && int64(fence.CommitRevision) == 0 {
+		committed, err := install(ctx, client, state, opts, supervisor, fence.DesiredRevision, fence.ManagerEpoch)
+		switch {
+		case errors.Is(err, errNoRegisteredRelease):
+			logf("first install deferred: %v", err)
+		case err != nil:
+			logf("first install: %v", err)
+		case committed:
+			logf("first install committed")
+		}
+	}
+
 	var workers []WorkerProcess
 	var report LoopReport
 	for {

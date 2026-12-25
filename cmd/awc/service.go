@@ -64,14 +64,15 @@ func runtimeResume(ctx context.Context, args []string) bool {
 		serverURL = os.Getenv("AWC_SERVER_URL")
 	}
 	report, err := managed.RunLoop(ctx, managed.LoopOptions{
-		ServerURL: serverURL,
-		OS:        osName(),
-		Arch:      archName(),
-		Instance:  serviceInstance(),
-		StateDir:  layout.State(),
-		Interval:  15 * time.Second,
-		Providers: probe.All,
-		Release:   buildVersion,
+		ServerURL:           serverURL,
+		OS:                  osName(),
+		Arch:                archName(),
+		Instance:            serviceInstance(),
+		StateDir:            layout.State(),
+		Interval:            15 * time.Second,
+		Providers:           probe.All,
+		Release:             buildVersion,
+		RequireInstallProof: requireInstallProof(),
 	})
 	if err != nil {
 		log.Fatalf("managed runtime failed: %v", err)

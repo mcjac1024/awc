@@ -116,15 +116,16 @@ func connect(ctx context.Context, args []string) bool {
 			log.Fatal(err)
 		}
 		report, err := managed.RunLoop(ctx, managed.LoopOptions{
-			ServerURL: serverURL,
-			Ticket:    token,
-			OS:        osName(),
-			Arch:      archName(),
-			Instance:  instance,
-			StateDir:  layout.State(),
-			Interval:  15 * time.Second,
-			Providers: probe.All,
-			Release:   buildVersion,
+			ServerURL:           serverURL,
+			Ticket:              token,
+			OS:                  osName(),
+			Arch:                archName(),
+			Instance:            instance,
+			StateDir:            layout.State(),
+			Interval:            15 * time.Second,
+			Providers:           probe.All,
+			Release:             buildVersion,
+			RequireInstallProof: requireInstallProof(),
 		})
 		if err != nil {
 			log.Fatalf("managed runtime failed: %v", err)
@@ -520,6 +521,14 @@ func copyExecutable(source, target string) error {
 	return out.Close()
 }
 
+// requireInstallProof reports whether the client should perform the signed
+// install transaction. It is opt-in: the local "install and go" flow needs no
+// artifact registration. Set AWC_REQUIRE_INSTALL_PROOF=true to enforce it.
+func requireInstallProof() bool {
+	v := strings.TrimSpace(os.Getenv("AWC_REQUIRE_INSTALL_PROOF"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func osName() string { return runtime.GOOS }
 
 func archName() string { return runtime.GOARCH }
@@ -587,16 +596,17 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 	}
 	rememberInstance(layout.Root, layout.Instance)
 	report, err := managed.RunLoop(ctx, managed.LoopOptions{
-		ServerURL: serverURL,
-		Ticket:    ticket,
-		OS:        osName(),
-		Arch:      archName(),
-		Instance:  layout.Instance,
-		StateDir:  layout.State(),
-		Interval:  15 * time.Second,
-		Providers: probe.All,
-		Release:   buildVersion,
-		Once:      once,
+		ServerURL:           serverURL,
+		Ticket:              ticket,
+		OS:                  osName(),
+		Arch:                archName(),
+		Instance:            layout.Instance,
+		StateDir:            layout.State(),
+		Interval:            15 * time.Second,
+		Providers:           probe.All,
+		Release:             buildVersion,
+		Once:                once,
+		RequireInstallProof: requireInstallProof(),
 	})
 	if err != nil {
 		log.Fatalf("managed runtime failed: %v", err)
