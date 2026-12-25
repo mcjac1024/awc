@@ -19,6 +19,7 @@ AWC_VERSION="${AWC_VERSION:-v0.5.0}"
 # is deliberately ignored here.
 AWC_ROOT="${AWC_ROOT:-$HOME/.awc}"
 export AWC_ROOT
+if [ -n "${AWC_INSTANCE_ID:-}" ]; then export AWC_INSTANCE_ID; fi
 
 server_url=""
 token_flag=""
@@ -28,6 +29,8 @@ while [ $# -gt 0 ]; do
     --server-url=*) server_url="${1#*=}"; shift ;;
     --version) AWC_VERSION="${2:-}"; shift 2 ;;
     --version=*) AWC_VERSION="${1#*=}"; shift ;;
+    --instance) AWC_INSTANCE_ID="${2:-}"; shift 2 ;;
+    --instance=*) AWC_INSTANCE_ID="${1#*=}"; shift ;;
     --token) token_flag="${2:-}"; shift 2 ;;
     --token=*) token_flag="${1#*=}"; shift ;;
     --root) AWC_ROOT="${2:-}"; shift 2 ;;
