@@ -14,7 +14,11 @@ umask 077
 
 AWC_RELEASE_BASE="${AWC_RELEASE_BASE:-https://github.com/mcj1024/awc/releases/download}"
 AWC_VERSION="${AWC_VERSION:-v0.5.0}"
-AWC_ROOT="${AWC_ROOT:-${AUTOWONDER_MANAGED_ROOT:-$HOME/.awc}}"
+# One shared root by default; AWC_INSTANCE_ID keeps each instance's state apart
+# inside it. The platform's AUTOWONDER_MANAGED_ROOT belongs to the npm client and
+# is deliberately ignored here.
+AWC_ROOT="${AWC_ROOT:-$HOME/.awc}"
+export AWC_ROOT
 
 server_url=""
 while [ $# -gt 0 ]; do
@@ -70,6 +74,16 @@ mkdir -p "$release"
 install -m 700 "$work/awc" "$release/awc"
 ln -sfn "$release/awc" "$AWC_ROOT/bin/awc"
 
+# Put the launcher on PATH once, so `awc status` works in a new shell.
+if [ -d "$HOME/.local/bin" ] || mkdir -p "$HOME/.local/bin" 2>/dev/null; then
+  ln -sfn "$AWC_ROOT/bin/awc" "$HOME/.local/bin/awc" 2>/dev/null || true
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) echo "awc-install: add \$HOME/.local/bin to PATH to run 'awc' directly" >&2 ;;
+  esac
+fi
+
 echo "awc-install: enrolled binary at $release/awc; starting managed runtime" >&2
+echo "awc-install: after it connects, 'awc status' and 'awc logs -f' read this instance" >&2
 printf '%s\n' "$ticket" | "$AWC_ROOT/bin/awc" runtime enroll \
   --bootstrap-url "$server_url" --ticket-stdin
