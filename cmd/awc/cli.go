@@ -46,6 +46,8 @@ func dispatch(ctx context.Context, args []string) bool {
 		return start(args[1:])
 	case "runtime":
 		return runtimeCmd(ctx, args[1:])
+	case "service":
+		return serviceCmd(ctx, args[1:])
 	}
 	if strings.HasPrefix(args[0], "-") {
 		return false
@@ -64,6 +66,9 @@ const usageText = `awc — AutoWonder client
                                              执行器模式（直连平台）
   awc runtime enroll --bootstrap-url URL [--ticket-stdin] [--package-file TARBALL]
                                              平台下发的安装脚本入口（官方 launcherPath 契约）
+  awc runtime resume --server-url URL        从已保存的凭据继续（服务管理器用）
+  awc service install|start|stop|status|uninstall [--instance ID] [--server-url URL]
+                                             交给 launchd/systemd 常驻，关终端不停
   awc start|stop|status|logs|doctor          进程与诊断
   awc -probe | -version                      探测本机 CLI / 版本
 `
@@ -451,6 +456,7 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 	if instance := opts["runtime-instance-id"]; instance != "" {
 		os.Setenv("AWC_INSTANCE_ID", instance)
 	}
+	once := flags["once"]
 	if tarball := opts["package-file"]; tarball != "" {
 		install([]string{"--source", tarball})
 	}
@@ -470,6 +476,7 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 		StateDir:  layout.State(),
 		Interval:  15 * time.Second,
 		Providers: probe.All,
+		Once:      once,
 	})
 	if err != nil {
 		log.Fatalf("managed runtime failed: %v", err)

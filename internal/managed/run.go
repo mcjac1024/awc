@@ -23,6 +23,10 @@ type LoopOptions struct {
 	// one-shot registration ticket again.
 	StateDir  string
 	Providers func(context.Context) []probe.Provider
+	// Once enrolls, adopts and reports inventory a single time, then returns.
+	// The launcher uses it to persist the manager credential before handing the
+	// long-lived supervision to a service manager.
+	Once bool
 	// Log receives progress lines; defaults to stderr.
 	Log func(string, ...any)
 }
@@ -116,6 +120,9 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 		})
 		if err != nil {
 			logf("inventory failed: %v", err)
+			if opts.Once {
+				return report, fmt.Errorf("inventory: %w", err)
+			}
 		} else {
 			report = LoopReport{Admission: ack.Admission, Lifecycle: ack.Lifecycle, DesiredRevision: ack.DesiredRevision}
 			if snapshot, err := client.Desired(ctx, ack.DesiredRevision, ""); err == nil {
@@ -126,6 +133,9 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 						int64(b.ExecutorID), int64(b.AgentID), b.ProviderID, b.DesiredState)
 				}
 			}
+		}
+		if opts.Once {
+			return report, nil
 		}
 		select {
 		case <-ctx.Done():
