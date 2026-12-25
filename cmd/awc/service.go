@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -182,7 +183,11 @@ func launchdService(action string, layout appdirs.Layout, instance, serverURL st
 				log.Fatal(err)
 			}
 		}
-		_ = run("launchctl", "bootout", target)
+		// Nothing to unload on a first install; keep that out of the transcript.
+		bootout := exec.Command("launchctl", "bootout", target)
+		bootout.Stderr = io.Discard
+		bootout.Stdout = io.Discard
+		_ = bootout.Run()
 		if err := run("launchctl", "bootstrap", domain, plist); err != nil {
 			log.Fatalf("launchctl bootstrap: %v", err)
 		}

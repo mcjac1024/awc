@@ -413,8 +413,11 @@ func archName() string { return runtime.GOARCH }
 // uses: it receives the one-shot registration ticket on stdin and then hands
 // the machine to the managed supervision loop.
 func runtimeCmd(ctx context.Context, args []string) bool {
+	if len(args) > 0 && args[0] == "resume" {
+		return runtimeResume(ctx, args[1:])
+	}
 	if len(args) == 0 || args[0] != "enroll" {
-		fmt.Fprint(os.Stderr, "usage: awc runtime enroll --bootstrap-url URL [--ticket-stdin] [--package-file TARBALL]\n")
+		fmt.Fprint(os.Stderr, "usage: awc runtime enroll --bootstrap-url URL [--ticket-stdin [--once]] | awc runtime resume --server-url URL\n")
 		os.Exit(2)
 	}
 	opts := map[string]string{}
