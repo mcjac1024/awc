@@ -32,27 +32,36 @@ type Layout struct {
 	Instance string
 }
 
-// Resolve picks the root. Precedence: AWC_ROOT, then the platform's
+// RootPath picks the root alone. Precedence: AWC_ROOT, then the platform's
 // AUTOWONDER_MANAGED_ROOT, then ~/.awc.
+func RootPath() (string, error) {
+	for _, env := range []string{"AWC_ROOT", "AUTOWONDER_MANAGED_ROOT"} {
+		if value := os.Getenv(env); value != "" {
+			abs, err := filepath.Abs(value)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", env, err)
+			}
+			return abs, nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	return filepath.Join(home, RootName), nil
+}
+
+// Resolve picks the root and one instance directory.
 func Resolve(instanceID string) (Layout, error) {
 	name := instanceID
 	if name == "" {
 		name = "local"
 	}
-	for _, env := range []string{"AWC_ROOT", "AUTOWONDER_MANAGED_ROOT"} {
-		if value := os.Getenv(env); value != "" {
-			abs, err := filepath.Abs(value)
-			if err != nil {
-				return Layout{}, fmt.Errorf("%s: %w", env, err)
-			}
-			return Layout{Root: abs, Instance: name}, nil
-		}
-	}
-	home, err := os.UserHomeDir()
+	root, err := RootPath()
 	if err != nil {
-		return Layout{}, fmt.Errorf("resolve home directory: %w", err)
+		return Layout{}, err
 	}
-	return Layout{Root: filepath.Join(home, RootName), Instance: name}, nil
+	return Layout{Root: root, Instance: name}, nil
 }
 
 // Bin holds the launcher symlink shared by every instance.

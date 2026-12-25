@@ -28,14 +28,15 @@ func serviceLabel(instance string) string {
 }
 
 func serviceInstance() string {
-	if id := os.Getenv("AWC_INSTANCE_ID"); id != "" {
-		return id
+	root, err := appdirs.RootPath()
+	if err != nil {
+		return "local"
 	}
-	return "local"
+	return resolveInstance(root, "")
 }
 
 func layoutForInstance() (appdirs.Layout, error) {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		return layout, err
 	}
@@ -107,6 +108,9 @@ func serviceCmd(ctx context.Context, args []string) bool {
 	}
 	if err := layout.Ensure(); err != nil {
 		log.Fatal(err)
+	}
+	if action == "install" || action == "start" {
+		rememberInstance(layout.Root, instance)
 	}
 	switch runtime.GOOS {
 	case "darwin":

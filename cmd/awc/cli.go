@@ -221,7 +221,7 @@ func install(args []string) bool {
 }
 
 func start(args []string) bool {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func start(args []string) bool {
 }
 
 func stop() bool {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -289,51 +289,98 @@ func stop() bool {
 }
 
 func status() bool {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
-	pid, ok := runningPID(layout.Run())
-	if ok {
-		fmt.Printf("running pid=%d root=%s instance=%s\n", pid, layout.Root, layout.InstanceDir())
+	if pid, ok := runningPID(layout.Run()); ok {
+		fmt.Printf("running instance=%s pid=%d root=%s\n", layout.Instance, pid, layout.Root)
 		return true
 	}
-	fmt.Printf("stopped root=%s instance=%s\n", layout.Root, layout.InstanceDir())
+	state := serviceState(layout.Instance)
+	if strings.HasPrefix(state, "running") {
+		fmt.Printf("running instance=%s via=%s state=%q log=%s\n", layout.Instance, supervisorName(), state, instanceLog(layout))
+		return true
+	}
+	if state != "" {
+		fmt.Printf("stopped instance=%s via=%s state=%q\n\nstart it: awc service start --instance %s\n", layout.Instance, supervisorName(), state, layout.Instance)
+		return true
+	}
+	fmt.Printf("stopped instance=%s root=%s\n\nstart it: awc service start --instance %s\n", layout.Instance, layout.Root, layout.Instance)
+	fmt.Println("instances:", strings.Join(instanceIDs(layout.Root), " "))
 	return true
 }
 
+// supervisorName tells the reader which init system owns the process.
+func supervisorName() string {
+	if runtime.GOOS == "darwin" {
+		return "launchd"
+	}
+	return "systemd"
+}
+
+// instanceLog is where the supervisor writes this instance's output.
+func instanceLog(layout appdirs.Layout) string {
+	return filepath.Join(layout.Logs(), layout.Instance+".log")
+}
+
 func showLogs(args []string) bool {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
 	lines := "200"
+	follow := false
 	for i := range args {
-		if args[i] == "-n" && i+1 < len(args) {
+		switch {
+		case args[i] == "-n" && i+1 < len(args):
 			lines = args[i+1]
-			i++
+		case args[i] == "-f":
+			follow = true
 		}
 	}
-	out, err := exec.Command("tail", "-n", lines, filepath.Join(layout.Logs(), "daemon.log")).Output()
-	if err != nil {
+	// A supervised runtime writes <instance>.log; a foreground one writes
+	// daemon.log. Read whichever this instance actually produced.
+	path := instanceLog(layout)
+	if !fileExists(path) {
+		path = filepath.Join(layout.Logs(), "daemon.log")
+	}
+	if !fileExists(path) {
+		fmt.Fprintf(os.Stderr, "no log yet for instance %s (%s)\n", layout.Instance, path)
+		return false
+	}
+	tailArgs := []string{"-n", lines}
+	if follow {
+		tailArgs = append(tailArgs, "-f")
+	}
+	tailArgs = append(tailArgs, path)
+	cmd := exec.Command("tail", tailArgs...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if follow {
+			return true
+		}
 		log.Fatal(err)
 	}
-	os.Stdout.Write(out)
 	return true
 }
 
 func doctor(ctx context.Context) bool {
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("root          %s\n", layout.Root)
-	fmt.Printf("instance dir  %s\n", layout.InstanceDir())
+	fmt.Printf("instance      %s\n", layout.Instance)
 	if pid, ok := runningPID(layout.Run()); ok {
 		fmt.Printf("process       running pid=%d\n", pid)
+	} else if state := serviceState(layout.Instance); state != "" {
+		fmt.Printf("process       running via=%s state=%q\n", supervisorName(), state)
 	} else {
 		fmt.Println("process       stopped")
 	}
+	fmt.Printf("log           %s\n", instanceLog(layout))
 	names := make([]string, 0, len(probe.Descriptors))
 	for _, d := range probe.Descriptors {
 		names = append(names, d.Name)
@@ -463,19 +510,20 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 	if tarball := opts["package-file"]; tarball != "" {
 		install([]string{"--source", tarball})
 	}
-	layout, err := appdirs.Resolve(os.Getenv("AWC_INSTANCE_ID"))
+	layout, err := layoutFor("")
 	if err != nil {
 		log.Fatal(err)
 	}
 	if err := layout.Ensure(); err != nil {
 		log.Fatal(err)
 	}
+	rememberInstance(layout.Root, layout.Instance)
 	report, err := managed.RunLoop(ctx, managed.LoopOptions{
 		ServerURL: serverURL,
 		Ticket:    ticket,
 		OS:        osName(),
 		Arch:      archName(),
-		Instance:  os.Getenv("AWC_INSTANCE_ID"),
+		Instance:  layout.Instance,
 		StateDir:  layout.State(),
 		Interval:  15 * time.Second,
 		Providers: probe.All,
