@@ -21,12 +21,15 @@ AWC_ROOT="${AWC_ROOT:-$HOME/.awc}"
 export AWC_ROOT
 
 server_url=""
+token_flag=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --server-url) server_url="${2:-}"; shift 2 ;;
     --server-url=*) server_url="${1#*=}"; shift ;;
     --version) AWC_VERSION="${2:-}"; shift 2 ;;
     --version=*) AWC_VERSION="${1#*=}"; shift ;;
+    --token) token_flag="${2:-}"; shift 2 ;;
+    --token=*) token_flag="${1#*=}"; shift ;;
     --root) AWC_ROOT="${2:-}"; shift 2 ;;
     --root=*) AWC_ROOT="${1#*=}"; shift ;;
     *) echo "awc-install: unknown argument $1" >&2; exit 64 ;;
@@ -34,8 +37,15 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$server_url" ] || { echo "awc-install: --server-url is required" >&2; exit 64; }
 
-ticket=$(cat)
-[ -n "$ticket" ] || { echo "awc-install: registration ticket expected on stdin" >&2; exit 64; }
+# One-shot registration ticket: --token lets the command stay a single
+# `curl … | bash` line, stdin keeps it out of the process list. Prefer stdin
+# whenever the caller can pipe it.
+if [ -n "$token_flag" ]; then
+  ticket="$token_flag"
+else
+  ticket=$(cat)
+fi
+[ -n "$ticket" ] || { echo "awc-install: registration ticket expected on stdin or --token" >&2; exit 64; }
 
 case "$(uname -s)" in
   Darwin) os=darwin ;;
