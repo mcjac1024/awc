@@ -30,6 +30,11 @@ func (r *runtime) restore(ctx context.Context, q *aw.TaskDispatch, dir string, r
 		}
 	}
 	if len(candidates) == 0 {
+		// The platform asked to continue a dispatch that never wrote a checkpoint (a failed first
+		// attempt). There is nothing to restore, so this is a fresh retry rather than an error.
+		if _, statErr := os.Stat(local); statErr != nil {
+			return "", nil
+		}
 		return restoreRepos(ctx, local, q.ResumeFromDispatchID, repos)
 	}
 	path := filepath.Join(dir, "restore.tar.gz")

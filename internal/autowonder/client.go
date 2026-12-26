@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 
 	"net/http"
 	"net/url"
@@ -67,6 +68,22 @@ type Session struct {
 	executorID int64
 }
 
+// localAddress returns the first non-loopback IPv4 address of this host, or "".
+func localAddress() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.To4() == nil {
+			continue
+		}
+		return ipNet.IP.String()
+	}
+	return ""
+}
+
 // Dial performs the HTTP upgrade. Authentication failure can arrive in a close frame after Dial returns.
 func (c *Client) Dial(ctx context.Context) (*Session, error) {
 	u := c.base.JoinPath("ws/executor")
@@ -75,6 +92,10 @@ func (c *Client) Dial(ctx context.Context) (*Session, error) {
 	q.Set("token", c.token)
 	if c.hostname != "" {
 		q.Set("hostname", c.hostname)
+	}
+	if ip := localAddress(); ip != "" {
+		// The platform cannot see the socket peer behind a proxy, so report the address we dial from.
+		q.Set("ip", ip)
 	}
 	if c.capacity != 0 {
 		q.Set("maxConcurrentDispatches", strconv.Itoa(c.capacity))

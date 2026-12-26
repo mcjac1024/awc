@@ -73,6 +73,71 @@ func identityDir(dir, base string, id int64) string {
 
 func DefaultVersion(provider, version string) string { return "aws-" + provider + "-" + version }
 
+// Workers of one runtime share a harness and a machine. Probing the catalog once per process,
+// single-flight, keeps the other workers from reporting "model unknown" when their concurrent
+// probe loses the race for the provider's CLI.
+var (
+	catalogMu     sync.Mutex
+	catalogByHW   = map[string]harness.Catalog{}
+	catalogWait   = map[string]chan struct{}{}
+	catalogErrors = map[string]error{}
+)
+
+func sharedModelCatalog(provider string, ctx context.Context, b harness.Backend) (harness.Catalog, error) {
+	for {
+		catalogMu.Lock()
+		if cat, ok := catalogByHW[provider]; ok {
+			catalogMu.Unlock()
+			return cat, nil
+		}
+		if wait, busy := catalogWait[provider]; busy {
+			catalogMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return harness.Catalog{}, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		catalogWait[provider] = done
+		catalogMu.Unlock()
+		cat, err := b.Models(ctx)
+		catalogMu.Lock()
+		if err == nil {
+			catalogByHW[provider] = cat
+			delete(catalogErrors, provider)
+		} else {
+			catalogErrors[provider] = err
+		}
+		delete(catalogWait, provider)
+		catalogMu.Unlock()
+		close(done)
+		return cat, err
+	}
+}
+
+// retryModelCatalog fills a missing model in the background: the provider CLI is sometimes busy
+// during startup, and a worker that reported nothing would stay "model unknown" until restarted.
+func (r *runtime) retryModelCatalog(ctx context.Context, b harness.Backend) {
+	for attempt := 0; attempt < 6 && r.model == ""; attempt++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(attempt+1) * 15 * time.Second):
+		}
+		if r.model != "" {
+			return
+		}
+		probe, stop := context.WithTimeout(ctx, time.Minute)
+		cat, err := sharedModelCatalog(r.provider(), probe, b)
+		stop()
+		if err == nil {
+			r.model = cat.Default
+		}
+	}
+}
+
 func (r *runtime) provider() string {
 	if b, ok := r.backend.(interface{ Provider() string }); ok {
 		return b.Provider()
@@ -147,8 +212,11 @@ func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sour
 	if err := r.loadUpgrade(); err != nil {
 		return err
 	}
-	if cat, e := b.Models(probe); e == nil {
+	if cat, e := sharedModelCatalog(r.provider(), probe, b); e == nil {
 		r.model = cat.Default
+	} else {
+		// Give the catalog a longer probe than the version check: a busy provider CLI answers late.
+		go r.retryModelCatalog(ctx, b)
 	}
 	if b, ok := b.(interface {
 		SupportsToolHooks(context.Context, string) bool
