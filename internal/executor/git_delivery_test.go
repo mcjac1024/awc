@@ -379,3 +379,28 @@ func TestGitDeliveryRebasesOntoBranchPushedByEarlierAttempt(t *testing.T) {
 		t.Fatal("retry file missing")
 	}
 }
+
+// A step that changed nothing (review, verification) must not be failed for answering in prose.
+func TestProseReplyIsAcceptedWhenNoRepositoryChanged(t *testing.T) {
+	f := newGitFixture(t)
+	_, repos := prepareFixture(t, f.pkg)
+	intent := deliveryIntent{"project", "push", "feature/review", "review only"}
+	delivery, err := prepareDelivery(t.Context(), t.TempDir(), "id", "thread",
+		"Reviewed the change; nothing to modify.", repos, nil)
+	if err != nil {
+		t.Fatalf("prose reply rejected without changes: %v", err)
+	}
+	if delivery.Summary == "" || len(delivery.Repos) != 0 {
+		t.Fatalf("unexpected delivery: %+v", delivery)
+	}
+	_ = intent
+
+	// The same prose reply after a real change must still fail: that delivery needs a structure.
+	if err := os.WriteFile(filepath.Join(repos[0].workDir, "review.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareDelivery(t.Context(), t.TempDir(), "id", "thread",
+		"Reviewed the change.", repos, nil); err == nil {
+		t.Fatal("prose reply accepted although the repository changed")
+	}
+}

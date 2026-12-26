@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,6 +174,20 @@ func (c *checkout) rebaseOntoRemote(ctx context.Context, run func(...string) ([]
 	return nil
 }
 
+// hasPendingDelivery reports whether any checkout actually diverged from its base, which is the
+// only case that needs a structured delivery intent.
+func hasPendingDelivery(ctx context.Context, repos []checkout) bool {
+	for _, c := range repos {
+		if c.head != c.base {
+			return true
+		}
+		if out, err := c.git(ctx, "status", "--porcelain"); err == nil && len(bytes.TrimSpace(out)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 type preparedRepo struct {
 	Name, Base, Head, Remote, Branch, Verified string
 	Spec                                       repository
@@ -191,6 +206,11 @@ func prepareDelivery(ctx context.Context, dir, resultID, session, text string, r
 	}
 	var response codeReply
 	if err := json.Unmarshal([]byte(text), &response); err != nil {
+		// Review or verification steps often answer in prose and change nothing; demanding a
+		// delivery envelope there fails a successful task. Only a real change must be structured.
+		if !hasPendingDelivery(ctx, repos) {
+			return d, nil
+		}
 		return d, errors.New("missing structured code delivery result")
 	}
 	if !response.Success || strings.TrimSpace(response.Summary) == "" {
@@ -205,6 +225,9 @@ func prepareDelivery(ctx context.Context, dir, resultID, session, text string, r
 		intents[i.Name] = i
 	}
 	if len(intents) != len(repos) {
+		if len(intents) == 0 && !hasPendingDelivery(ctx, repos) {
+			return d, nil
+		}
 		return d, errors.New("incomplete repository delivery")
 	}
 	for _, c := range repos {
