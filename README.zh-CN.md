@@ -12,10 +12,11 @@ AutoWonder 客户端守护进程（自建实现）。把一个或多个本机 CL
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | M0 | 执行器协议 + 三个 provider 适配器（代码基座） | ✅ 可构建可运行 |
-| M1 | `awc` 子命令面（connect/start/stop/status/version） | 进行中 |
-| M2 | CLI 探测与上报 | 计划 |
-| M3 | 托管运行时协议（`/api/runtime-control/v1`） | 计划 |
-| M4 | `awc-install.sh` 安装/升级/服务化 | 计划 |
+| M1 | `awc` 子命令面（connect/start/stop/status/version/workers） | ✅ 可用 |
+| M2 | CLI 探测与上报（`awc -probe`、resourceSummary） | ✅ 可用 |
+| M3 | 托管运行时协议（`/api/runtime-control/v1`） | ✅ 可用 |
+| M4 | `awc-install.sh` 安装/升级/服务化 | ✅ 可用 |
+| M5 | 单进程 worker（协程 + panic 兜底）与 `awc workers` 健康视图 | ✅ 可用 |
 
 ## 构建
 
