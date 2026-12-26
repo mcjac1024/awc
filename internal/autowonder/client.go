@@ -26,6 +26,9 @@ type Config struct {
 	// against the binding's generation instead of the legacy executor token, so a
 	// managed worker must send it or its websocket is closed as unauthenticated.
 	WorkerGeneration int64
+	// ManagerCredential lets a managed worker attest admissions without a process-wide
+	// environment variable, which in-process workers cannot set per binding.
+	ManagerCredential string
 }
 type Client struct {
 	hook            EventHook

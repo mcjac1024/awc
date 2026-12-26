@@ -35,7 +35,7 @@ func (e *eventStream) emit(kind string, value any) {
 		b = b[n:]
 	}
 	for i, v := range chunks {
-		e.r.report(&aw.ConversationTurnEvent{ConversationID: e.q.ConversationID, TurnID: e.q.TurnID, DispatchAttempt: e.q.DispatchAttempt, ConversationDeliveryProtocolVersion: e.q.ConversationDeliveryProtocolVersion, EventSeq: e.seq, ChunkIndex: int64(i), ChunkCount: int64(len(chunks)), EventType: kind, PayloadFragment: v})
+		e.r.report(&aw.ConversationTurnEvent{ConversationID: e.q.ConversationID, TurnID: e.q.TurnID, DispatchAttempt: e.q.DispatchAttempt, ConversationDeliveryProtocolVersion: e.q.ConversationDeliveryProtocolVersion, EventSeq: e.seq, ChunkIndex: int64(i), ChunkCount: int64(len(chunks)), EventType: kind, PayloadFragment: v, ResultOriginCapsule: e.q.ResultOriginCapsule, ExecutionGrant: e.q.ExecutionGrant})
 	}
 }
 

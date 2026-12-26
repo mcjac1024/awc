@@ -13,7 +13,15 @@ import (
 // upload. The platform stores it opaquely and the console reads providers from
 // it; keeping the field additive means older platforms simply ignore it.
 func ResourceSummary(providers []probe.Provider) string {
-	body, err := json.Marshal(map[string]any{"providers": providers})
+	summary := map[string]any{"providers": providers}
+	// The console also reads machine.os/hostname from this same opaque blob;
+	// keeping them here means one report carries both the CLI list and the box.
+	machine := map[string]any{"os": probe.PlatformName()}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		machine["hostname"] = host
+	}
+	summary["machine"] = machine
+	body, err := json.Marshal(summary)
 	if err != nil {
 		return `{"providers":[]}`
 	}

@@ -2,14 +2,14 @@
 
 English | [中文](usage.zh.md)
 
-POST to the dispatch’s `usageReportPath` with the executor token. You can report usage already incurred after a cancellation.
+POST to the dispatch’s `usageReportPath` with the executor token. Managed dispatches also send the latest execution grant in `X-Autowonder-Execution-Grant` and the original `resultOriginCapsule` in the JSON body. You can report usage already incurred after a cancellation.
 
 ```http
-POST /api/daemon/dispatches/701/usage HTTP/1.1
-Authorization: Bearer EXAMPLE
+POST /api/daemon/dispatches/701/usage?token=EXAMPLE HTTP/1.1
+X-Autowonder-Execution-Grant: {"fence":{"executorId":"42","workerGeneration":"3","executionEpoch":"9","dispatchId":"701","attempt":"1"},"expiresAt":"2026-12-25T10:00:00Z","credentialRef":"EXAMPLE"}
 Content-Type: application/json
 
-{"usage":[{"step_id":"42","provider":"pi","model":"example","input_tokens":120,"output_tokens":38}]}
+{"usage":[{"step_id":"42","provider":"pi","model":"example","input_tokens":120,"output_tokens":38}],"resultOriginCapsule":"EXAMPLE"}
 ```
 
 Send up to 1,000 entries in `usage`. Report cumulative totals by dispatch, `step_id`, `provider` and `model`. Use `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `reasoning_tokens` for token counts and `credits` for credits.

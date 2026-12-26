@@ -25,8 +25,11 @@ type LoopOptions struct {
 	Interval time.Duration
 	// StateDir persists the manager credential so a restart does not need the
 	// one-shot registration ticket again.
-	StateDir  string
-	Providers func(context.Context) []probe.Provider
+	StateDir string
+	// WorkerRunner runs each bound executor inside this process instead of forking a
+	// child `awc connect`. Nil keeps one child process per worker for crash isolation.
+	WorkerRunner func(context.Context, WorkerSpec) error
+	Providers    func(context.Context) []probe.Provider
 	// Once enrolls, adopts and reports inventory a single time, then returns.
 	// The launcher uses it to persist the manager credential before handing the
 	// long-lived supervision to a service manager.
@@ -143,6 +146,8 @@ func RunLoop(ctx context.Context, opts LoopOptions) (LoopReport, error) {
 			InstallID:         state.InstallationID,
 			Root:              filepath.Join(opts.StateDir, ".."),
 			Log:               logf,
+			Runner:            opts.WorkerRunner,
+			StatePath:         filepath.Join(opts.StateDir, "workers.json"),
 			ManagerCredential: state.ManagerCredential,
 			ProviderOf: func(string) string {
 				return opts.CLIPath

@@ -12,6 +12,8 @@ Upload files to artifactUploadPath. Check each entry in the response files array
 | --- | --- | --- | --- | --- |
 | `dispatchId` | path | Integer | Yes | ID of this dispatch attempt for the work item. |
 | `token` | query | String | Yes | Connection token of the executor assigned to this dispatch. |
+| `X-Autowonder-Execution-Grant` | Header | JSON object | Managed dispatch | Latest grant returned by the execution renewal endpoint. |
+| `resultOriginCapsule` | query | String | Managed dispatch | Original capsule for this dispatch's artifact receipt. |
 | `files` | multipart | File | Yes | Multipart file part. Repeat the part to upload multiple files. |
 | `filesMetadata` | multipart | String | Optional | JSON array string with metadata such as paths for the uploaded files. |
 | `idempotencyKey` | multipart | String | Optional | Stable key for retries of the same operation. |
@@ -48,6 +50,8 @@ curl -X POST 'https://platform.example/api/daemon/dispatches/701/artifacts?token
 ```
 
 A request accepts up to 200 files. Exceeding that limit yields HTTP 400.
+
+For a managed dispatch, keep the executor token in the `token` query parameter, send the latest execution grant as a JSON object in `X-Autowonder-Execution-Grant`, and include the original `resultOriginCapsule` in the query. Renewal does not replace the capsule. Do not log either credential.
 
 Each file can be up to 50 MiB. Send `filesMetadata` as a multipart text part containing a JSON array string. Its indices match the order of the `files` parts. If an entry has no `path`, the platform uses the multipart filename. In this receipt excerpt the second file was rejected. Its `code` gives the reason.
 

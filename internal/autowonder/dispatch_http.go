@@ -199,8 +199,9 @@ func (c *Client) ReportUsage(ctx context.Context, dispatch *TaskDispatch, entrie
 		return errors.New("too many usage entries")
 	}
 	return c.jsonRequest(ctx, http.MethodPost, path, nil, c.token, struct {
-		Usage []UsageEntry `json:"usage"`
-	}{entries}, nil)
+		Usage               []UsageEntry `json:"usage"`
+		ResultOriginCapsule string       `json:"resultOriginCapsule,omitempty"`
+	}{entries, dispatch.ResultOriginCapsule}, nil)
 }
 
 type DebugLogUploadRequest struct {

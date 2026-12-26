@@ -4,7 +4,7 @@ English | [中文](task-busy.zh.md)
 
 Executor → platform. Frame type: `TASK_BUSY`.
 
-Return `dispatchId` when unable to accept the dispatch. The optional `reason` describes why.
+Return `dispatchId` when unable to accept the dispatch. The optional `reason` describes why. If a managed dispatch was received, echo its `executionGrant` and `resultOriginCapsule`.
 
 ## Message fields
 
@@ -13,6 +13,8 @@ Return `dispatchId` when unable to accept the dispatch. The optional `reason` de
 | `type` | String | Fixed value `TASK_BUSY`. |
 | `dispatchId` | Integer | ID of this dispatch attempt for the work item. |
 | `reason` | String | Reason the executor cannot accept this dispatch. |
+| `executionGrant` | Object | Managed dispatch | Current platform-issued execution authority. |
+| `resultOriginCapsule` | String | Managed dispatch | Original result-origin proof for this dispatch. |
 
 ## Example frame
 

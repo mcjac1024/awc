@@ -28,7 +28,7 @@ func deliverySchema() map[string]any {
 	return map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"success": map[string]string{"type": "boolean"}, "summary": str, "repositories": map[string]any{"type": "array", "items": item}}, "required": []string{"success", "summary", "repositories"}}
 }
 
-const deliveryInstructions = `Edit and test repository files in the working directory. The executor performs Git delivery after your turn. Do not create .git directories, commit, push or edit the executor state yourself. Report one delivery intent per repository by its exact name. Derive mode from the work item: patch for review, analysis or edits without a requested commit, commit for a requested local commit, push for a requested remote branch update. Permissions alone never request a push. Do not downgrade an explicitly requested delivery, even if permissions are missing. Use the exact requested or supplied delivery branch and a meaningful commit message for commit/push. If a required target is ambiguous, or the task failed, set success=false and explain. Describe completed edits and tests; the executor verifies Git outcomes separately.`
+const deliveryInstructions = `Edit and test repository files in the working directory. The executor performs Git delivery after your turn. Do not create .git directories, commit, push or edit the executor state yourself. Report one delivery intent per repository by its exact name. Derive mode from the work item: patch for review, analysis or edits without a requested commit, commit for a requested local commit, push for a requested remote branch update. Permissions alone never request a push. Do not downgrade an explicitly requested delivery, even if permissions are missing. Use the exact requested or supplied delivery branch and a meaningful commit message for commit/push. If a required target is ambiguous, or the task failed, set success=false and explain. Describe completed edits and tests; the executor verifies Git outcomes separately. Your final reply must be exactly one JSON object with no surrounding prose: {"success":true,"summary":"<what changed and how it was verified>","repositories":[{"name":"<repository name>","mode":"patch","branch":"<branch>","message":"<commit message>"}]}. Emit one entry per repository; any other reply shape is rejected before delivery.`
 
 type revision struct {
 	Name       string `json:"name"`
@@ -116,11 +116,60 @@ func (c *checkout) publishWithHooks(ctx context.Context, h *taskhooks.Set) error
 			return err
 		}
 		_, pushErr := run("push", "--no-follow-tags", "--", c.remote, c.head+":"+ref)
+		if !check() && c.diverged(ctx, run, ref) {
+			// A retry or continue of the same delivery round starts from the platform base while
+			// the branch already holds an earlier push, so the new commit is not a fast-forward.
+			// Replaying it onto the remote tip keeps both histories instead of failing the task.
+			if rebaseErr := c.rebaseOntoRemote(ctx, run, ref); rebaseErr == nil {
+				_, pushErr = run("push", "--no-follow-tags", "--", c.remote, c.head+":"+ref)
+			} else {
+				pushErr = fmt.Errorf("%v; rebase onto remote branch failed: %w", pushErr, rebaseErr)
+			}
+		}
 		if !check() {
 			return fmt.Errorf("remote branch %s does not match %s (push error: %v)", ref, c.head, pushErr)
 		}
 	}
 	c.verified = c.head
+	return nil
+}
+
+// diverged reports whether the remote branch exists and is not an ancestor of the local head.
+func (c *checkout) diverged(ctx context.Context, run func(...string) ([]byte, error), ref string) bool {
+	if _, err := run("fetch", "--no-tags", "--", c.remote, ref); err != nil {
+		return false
+	}
+	tip, err := c.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return false
+	}
+	remote := strings.TrimSpace(string(tip))
+	if remote == "" || remote == c.head {
+		return false
+	}
+	if _, err := c.git(ctx, "merge-base", "--is-ancestor", remote, c.head); err == nil {
+		return false
+	}
+	return true
+}
+
+// rebaseOntoRemote replays the delivery commit on top of the fetched remote tip.
+func (c *checkout) rebaseOntoRemote(ctx context.Context, run func(...string) ([]byte, error), ref string) error {
+	tip, err := c.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if _, err := c.git(ctx, "rebase", "--autostash", strings.TrimSpace(string(tip))); err != nil {
+		_, _ = c.git(ctx, "rebase", "--abort")
+		return err
+	}
+	head, err := c.git(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	c.head = strings.TrimSpace(string(head))
+	c.verified = ""
+	_ = ref
 	return nil
 }
 

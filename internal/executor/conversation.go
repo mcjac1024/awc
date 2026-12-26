@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,12 @@ import (
 )
 
 func (r *runtime) turn(ctx context.Context, s *aw.Session, q *aw.ConversationTurn) error {
+	log.Printf("conversation turn received conversation=%d turn=%d attempt=%d capsulePresent=%v grantPresent=%v", q.ConversationID, q.TurnID, q.DispatchAttempt, q.ResultOriginCapsule != "", q.ExecutionGrant != nil)
 	if q.ConversationID <= 0 || q.TurnID <= 0 {
 		return errors.New("invalid conversation identity")
+	}
+	if q.ExecutionGrant == nil && q.ResultOriginCapsule != "" {
+		return errors.New("managed conversation capsule without execution grant")
 	}
 	dir := filepath.Join(r.dir, fmt.Sprintf("conversation-%d", q.ConversationID))
 	work := filepath.Join(dir, "workspace")
@@ -38,10 +43,43 @@ func (r *runtime) turn(ctx context.Context, s *aw.Session, q *aw.ConversationTur
 		ack.Error = "conversation or executor busy"
 		return r.send(&ack)
 	}
+	j.ctx = r.proofContext(j.ctx, q.TurnID)
 	r.wg.Go(func() {
-		defer r.finish(r.turns, q.TurnID)
+		proofDone := make(chan struct{})
+		if q.ExecutionGrant == nil {
+			close(proofDone)
+		} else {
+			go func() {
+				defer close(proofDone)
+				r.keepProofAlive(j.ctx, q.TurnID, *q.ExecutionGrant)
+			}()
+		}
+		defer func() {
+			r.finish(r.turns, q.TurnID)
+			<-proofDone
+			forgetProof(q.TurnID)
+		}()
 		var reply harness.Reply
-		err := markStart(path + ".started")
+		var err error
+		// The platform already issues the result-origin capsule on the turn frame.
+		// Echo it back on the events and ack. Only if the frame omitted it do we
+		// verify the execution grant to obtain one.
+		if q.ResultOriginCapsule != "" {
+			ack.ResultOriginCapsule = q.ResultOriginCapsule
+		} else if q.ExecutionGrant != nil {
+			var capsule string
+			capsule, err = r.verifyGrant(j.ctx, *q.ExecutionGrant)
+			if err != nil {
+				log.Printf("turn %d verify grant failed: %v", q.TurnID, err)
+			} else {
+				q.ResultOriginCapsule = capsule
+				ack.ResultOriginCapsule = capsule
+			}
+		}
+		rememberProof(q.TurnID, q.ExecutionGrant, q.ResultOriginCapsule)
+		if err == nil {
+			err = markStart(path + ".started")
+		}
 		if err == nil {
 			reply, err = r.converse(j, q, dir, work)
 		} else if errors.Is(err, errAlreadyStarted) {

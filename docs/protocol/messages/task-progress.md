@@ -4,7 +4,7 @@ English | [中文](task-progress.zh.md)
 
 Executor → platform. Frame type: `TASK_PROGRESS`.
 
-Identify the dispatch with `dispatchId` and describe progress with `eventType` and `message`. Include `stepOrder` or `stepName` when reporting a workflow step.
+Identify the dispatch with `dispatchId` and describe progress with `eventType` and `message`. Include `stepOrder` or `stepName` when reporting a workflow step. Managed progress frames carry the latest `executionGrant` and the dispatch's original `resultOriginCapsule`.
 
 ## Message fields
 
@@ -16,6 +16,8 @@ Identify the dispatch with `dispatchId` and describe progress with `eventType` a
 | `message` | String |  | Human-readable description of the operation. |
 | `stepOrder` | Integer | Workflow step progress | Workflow step number. |
 | `stepName` | String | Workflow step progress | Workflow step name. |
+| `executionGrant` | Object | Managed dispatch | Latest platform-issued execution authority. |
+| `resultOriginCapsule` | String | Managed dispatch | Original result-origin proof for this dispatch. |
 
 ## Example frame
 

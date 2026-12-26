@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/mcjac1024/awc/internal/taskhooks"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,8 +36,44 @@ func save(path string, v any) error {
 	return writeFile(path, b)
 }
 func (r *runtime) task(ctx context.Context, s *aw.Session, q *aw.TaskDispatch) error {
+	log.Printf("task dispatch received dispatch=%d capsulePresent=%v grantPresent=%v", q.DispatchID, q.ResultOriginCapsule != "", q.ExecutionGrant != nil)
 	if q.DispatchID <= 0 {
 		return errors.New("invalid dispatch ID")
+	}
+	// The dispatch frame carries the execution grant + result origin capsule; every
+	// subsequent TASK_* frame must echo them. Remember them for central injection.
+	// Old managed dispatch frames can omit the proof; recover only from the exact
+	// admission fence. A partial proof is never treated as a legacy dispatch.
+	if q.ExecutionGrant != nil && q.ResultOriginCapsule == "" {
+		capsule, err := r.verifyGrant(ctx, *q.ExecutionGrant)
+		if err != nil {
+			return fmt.Errorf("dispatch %d proof verification failed: %w", q.DispatchID, err)
+		}
+		q.ResultOriginCapsule = capsule
+	}
+	if q.ExecutionGrant == nil && q.ResultOriginCapsule != "" {
+		return errors.New("managed dispatch capsule without execution grant")
+	}
+	if q.ExecutionGrant == nil && q.ResultOriginCapsule == "" {
+		_, prepared := recallPreparation(r.dir, q.DispatchID)
+		grant, capsule, err := r.claimExecution(ctx, q.DispatchID)
+		if err != nil {
+			if prepared {
+				return fmt.Errorf("dispatch %d claim failed: %w", q.DispatchID, err)
+			}
+			log.Printf("dispatch %d claim failed: %v", q.DispatchID, err)
+		} else if grant == nil || capsule == "" {
+			if prepared {
+				return errors.New("managed dispatch claim returned incomplete proof")
+			}
+		} else {
+			q.ResultOriginCapsule = capsule
+			q.ExecutionGrant = grant
+			log.Printf("dispatch %d claimed capsule=%v grant=%v", q.DispatchID, capsule != "", grant != nil)
+		}
+	}
+	if q.ResultOriginCapsule != "" || q.ExecutionGrant != nil {
+		rememberProof(q.DispatchID, q.ExecutionGrant, q.ResultOriginCapsule)
 	}
 	dir := filepath.Join(r.dir, fmt.Sprintf("task-%d", q.DispatchID))
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -56,21 +93,38 @@ func (r *runtime) task(ctx context.Context, s *aw.Session, q *aw.TaskDispatch) e
 		return r.send(&prior)
 	}
 	j, duplicate := r.reserve(r.tasks, q.DispatchID, 0, q.Attempt)
-	ack := &aw.TaskAck{DispatchID: q.DispatchID}
+	ack := &aw.TaskAck{DispatchID: q.DispatchID, ResultOriginCapsule: q.ResultOriginCapsule, ExecutionGrant: q.ExecutionGrant}
 	if duplicate {
 		return s.Send(ctx, ack)
 	}
 	if j == nil {
-		return s.Send(ctx, &aw.TaskBusy{DispatchID: q.DispatchID, Reason: "capacity exhausted"})
+		err := s.Send(ctx, &aw.TaskBusy{DispatchID: q.DispatchID, Reason: "capacity exhausted", ResultOriginCapsule: q.ResultOriginCapsule, ExecutionGrant: q.ExecutionGrant})
+		forgetProof(q.DispatchID)
+		return err
 	}
+	j.ctx = r.proofContext(j.ctx, q.DispatchID)
 	if err := s.Send(ctx, ack); err != nil {
 		r.finish(r.tasks, q.DispatchID)
+		forgetProof(q.DispatchID)
 		return err
 	}
 	r.wg.Go(func() {
-		defer r.finish(r.tasks, q.DispatchID)
+		proofDone := make(chan struct{})
+		if q.ExecutionGrant == nil {
+			close(proofDone)
+		} else {
+			go func() {
+				defer close(proofDone)
+				r.keepProofAlive(j.ctx, q.DispatchID, *q.ExecutionGrant)
+			}()
+		}
+		defer func() {
+			r.finish(r.tasks, q.DispatchID)
+			<-proofDone
+			forgetProof(q.DispatchID)
+		}()
 		j.debug = newDispatchLog(q)
-		result := aw.TaskResult{DispatchID: q.DispatchID, ResultProtocolVersion: 2, ResultID: aw.NewResultID()}
+		result := aw.TaskResult{DispatchID: q.DispatchID, ResultProtocolVersion: 2, ResultID: aw.NewResultID(), ResultOriginCapsule: q.ResultOriginCapsule, ExecutionGrant: q.ExecutionGrant}
 		marker := filepath.Join(dir, "started")
 		prepared, ok, err := loadDelivery(dir)
 		if err == nil && ok {
@@ -117,7 +171,7 @@ func (r *runtime) task(ctx context.Context, s *aw.Session, q *aw.TaskDispatch) e
 		} else {
 			result.Success = true
 		}
-		result.DebugLog = j.debug.upload(r.ctx, r.client, q, &result)
+		result.DebugLog = j.debug.upload(r.proofContext(r.ctx, q.DispatchID), r.client, q, &result)
 		r.finishDelivery(path, &result)
 	})
 	return nil
@@ -139,6 +193,11 @@ func (r *runtime) execute(j *job, q *aw.TaskDispatch, dir string, result *aw.Tas
 	}
 	if err = j.packageHooks.Run(j.ctx, "beforeRepoPrepare", "", nil); err != nil {
 		return err
+	}
+	// The platform stamps the agent into the package; commits carry that name instead of a
+	// shared executor identity so a repository history shows which employee delivered it.
+	if name, mail := packageAuthor(file); name != "" {
+		j.ctx = withAuthor(j.ctx, name, mail)
 	}
 	repos, err := prepareRepos(j.ctx, file, dir, workspace, r.sources, q)
 	if err != nil {
@@ -190,7 +249,12 @@ func (r *runtime) execute(j *job, q *aw.TaskDispatch, dir string, result *aw.Tas
 		} else if q.ResumeSessionBehavior == "FORK" {
 			return errors.New("requested source harness session unavailable")
 		}
-		if len(repos) > 0 || !native || q.ResumeCheckpointURL != "" || q.ResumeCheckpointSHA256 != "" || q.ResumeCheckpointSeq > 0 || len(q.ResumeCheckpointCandidates) > 0 {
+		hasCheckpoint := q.ResumeCheckpointURL != "" || q.ResumeCheckpointSHA256 != "" || q.ResumeCheckpointSeq > 0 || len(q.ResumeCheckpointCandidates) > 0
+		// No checkpoint and no repos: a RETRY/RECOVERY of an interrupted dispatch
+		// starts fresh from the re-delivered package instead of failing on a
+		// recovery archive that was never written. Repo work or a portable
+		// checkpoint still restores through the verified archive path.
+		if hasCheckpoint || len(repos) > 0 {
 			priorText, err := r.restore(j.ctx, q, dir, repos)
 			if err != nil {
 				return err
@@ -237,7 +301,11 @@ func (r *runtime) execute(j *job, q *aw.TaskDispatch, dir string, result *aw.Tas
 		j.latest = text
 		j.debug.event("model.message.bytes", int64(len(text)))
 		j.control.Unlock()
-		r.report(&aw.TaskProgress{DispatchID: q.DispatchID, EventType: "llm.message", Message: text})
+		r.report(&aw.TaskProgress{DispatchID: q.DispatchID, EventType: "agent.message", Message: text})
+	}, Tool: func(name string) {
+		r.report(&aw.TaskProgress{DispatchID: q.DispatchID, EventType: "agent.tool_use", Detail: progressDetail(name)})
+	}, ToolResult: func(name string) {
+		r.report(&aw.TaskProgress{DispatchID: q.DispatchID, EventType: "agent.tool_result", Detail: progressDetail(name)})
 	}}, repos, j.packageHooks)
 	err = errors.Join(err, j.packageHooks.Run(modelCtx, "afterAgentExit", "", nil))
 	close(done)
@@ -342,14 +410,14 @@ func (r *runtime) deliver(ctx context.Context, q *aw.TaskDispatch, dir string, d
 		}
 		files[0].Reader = strings.NewReader(summary)
 	}
-	if _, err := r.client.UploadArtifacts(ctx, q.DispatchID, files, result.ResultID, metadata); err != nil {
+	if _, err := r.client.UploadArtifacts(ctx, q.DispatchID, files, result.ResultID, metadata, q.ResultOriginCapsule); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "recovery.tar.gz"))
 	if err != nil {
 		return err
 	}
-	ck, err := r.client.UploadCheckpoint(ctx, q.DispatchID, aw.CheckpointUpload{Seq: 1, Purpose: "COMPLETION", ResultID: result.ResultID, Provider: r.provider(), ProviderSessionID: d.Session, File: aw.UploadFile{Name: "checkpoint.tar.gz", Reader: bytes.NewReader(data)}})
+	ck, err := r.client.UploadCheckpoint(ctx, q.DispatchID, aw.CheckpointUpload{Seq: 1, Purpose: "COMPLETION", ResultID: result.ResultID, Provider: r.provider(), ProviderSessionID: d.Session, ResultOriginCapsule: q.ResultOriginCapsule, File: aw.UploadFile{Name: "checkpoint.tar.gz", Reader: bytes.NewReader(data)}})
 	if err != nil {
 		return err
 	}

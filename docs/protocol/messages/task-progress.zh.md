@@ -4,7 +4,7 @@
 
 执行器 → 平台。帧类型为 `TASK_PROGRESS`。
 
-用 `dispatchId` 关联派单，`eventType` 和 `message` 描述进度。报告工作流步骤时带 `stepOrder` 或 `stepName`。
+用 `dispatchId` 关联派单，`eventType` 和 `message` 描述进度。报告工作流步骤时带 `stepOrder` 或 `stepName`。托管进度帧携带最新 `executionGrant` 和本次派单的原始 `resultOriginCapsule`。
 
 ## 消息参数
 
@@ -16,6 +16,8 @@
 | `message` | 字符串 |  | 本次操作的可读说明。 |
 | `stepOrder` | 整数 | 工作流步骤进度 | 工作流步骤序号。 |
 | `stepName` | 字符串 | 工作流步骤进度 | 工作流步骤名称。 |
+| `executionGrant` | 对象 | 托管派单时 | 平台签发的最新执行授权。 |
+| `resultOriginCapsule` | 字符串 | 托管派单时 | 本次派单的原始结果来源凭证。 |
 
 ## 消息示例
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,13 @@ import (
 	"time"
 
 	"github.com/mcjac1024/awc/internal/appdirs"
+	aw "github.com/mcjac1024/awc/internal/autowonder"
+	"github.com/mcjac1024/awc/internal/daemon"
+	"github.com/mcjac1024/awc/internal/executor"
+	"github.com/mcjac1024/awc/internal/harness"
+	"github.com/mcjac1024/awc/internal/harness/claude"
+	"github.com/mcjac1024/awc/internal/harness/codex"
+	"github.com/mcjac1024/awc/internal/harness/pi"
 	"github.com/mcjac1024/awc/internal/managed"
 	"github.com/mcjac1024/awc/internal/probe"
 )
@@ -28,8 +36,16 @@ import (
 // A legacy flag invocation is left untouched so `awc -harness pi ...` keeps
 // working for single-executor use.
 func dispatch(ctx context.Context, args []string) bool {
+	return dispatchWithService(ctx, args, serviceCmd, os.Stdout)
+}
+
+func dispatchWithService(ctx context.Context, args []string, runService func(context.Context, []string) bool, output io.Writer) bool {
 	if len(args) == 0 {
 		return false
+	}
+	if helpRequested(args) {
+		fmt.Fprint(output, usageText)
+		return true
 	}
 	switch args[0] {
 	case "connect":
@@ -38,6 +54,8 @@ func dispatch(ctx context.Context, args []string) bool {
 		return install(args[1:])
 	case "status":
 		return status()
+	case "workers":
+		return workersCmd(args[1:])
 	case "stop":
 		return stop()
 	case "logs":
@@ -49,9 +67,9 @@ func dispatch(ctx context.Context, args []string) bool {
 	case "runtime":
 		return runtimeCmd(ctx, args[1:])
 	case "service":
-		return serviceCmd(ctx, args[1:])
+		return runService(ctx, args[1:])
 	case "restart":
-		return serviceCmd(ctx, append([]string{"restart"}, args[1:]...))
+		return runService(ctx, append([]string{"restart"}, args[1:]...))
 	}
 	if strings.HasPrefix(args[0], "-") {
 		return false
@@ -60,6 +78,15 @@ func dispatch(ctx context.Context, args []string) bool {
 	fmt.Fprint(os.Stderr, usageText)
 	os.Exit(2)
 	return true
+}
+
+func helpRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
 }
 
 const usageText = `awc — AutoWonder client
@@ -74,8 +101,10 @@ const usageText = `awc — AutoWonder client
   awc service install|start|stop|status|uninstall [--instance ID] [--server-url URL]
                                              交给 launchd/systemd 常驻，关终端不停
   awc restart [--instance ID]                重启已在跑的运行时（等同 service restart）
+  在任一子命令后加 --help 只显示用法，不会执行服务操作。
   awc logs [-f] [-n N]                       看当前实例日志，-f 跟随
   awc start|stop|status|logs|doctor          进程与诊断
+  awc workers [--json] [--instance ID]       各 worker 健康状况（重启/panic/最后错误）
   awc -probe | -version                      探测本机 CLI / 版本
 `
 
@@ -115,6 +144,10 @@ func connect(ctx context.Context, args []string) bool {
 		if err := layout.Ensure(); err != nil {
 			log.Fatal(err)
 		}
+		var workerRunner func(context.Context, managed.WorkerSpec) error
+		if os.Getenv("AWC_WORKER_MODE") != "process" {
+			workerRunner = inProcessWorker(serverURL)
+		}
 		report, err := managed.RunLoop(ctx, managed.LoopOptions{
 			ServerURL:           serverURL,
 			Ticket:              token,
@@ -126,6 +159,7 @@ func connect(ctx context.Context, args []string) bool {
 			Providers:           probe.All,
 			Release:             buildVersion,
 			RequireInstallProof: requireInstallProof(),
+			WorkerRunner:        workerRunner,
 		})
 		if err != nil {
 			log.Fatalf("managed runtime failed: %v", err)
@@ -612,5 +646,106 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 		log.Fatalf("managed runtime failed: %v", err)
 	}
 	fmt.Printf("admission=%s lifecycle=%s desiredRevision=%d\n", report.Admission, report.Lifecycle, int64(report.DesiredRevision))
+	return true
+}
+
+// inProcessWorker runs one bound executor inside the manager process, so a runtime
+// with N executors stays one OS process. Crash isolation is traded for a single process.
+func inProcessWorker(serverURL string) func(context.Context, managed.WorkerSpec) error {
+	return func(ctx context.Context, spec managed.WorkerSpec) error {
+		backends := map[string]harness.Backend{
+			daemon.PiHarness:     pi.Backend{Binary: "pi"},
+			daemon.CodexHarness:  codex.Backend{Binary: "codex"},
+			daemon.ClaudeHarness: claude.Backend{Binary: "claude"},
+		}
+		backend, ok := backends[spec.Harness]
+		if !ok {
+			return fmt.Errorf("unknown harness %q", spec.Harness)
+		}
+		if spec.CLIPath != "" {
+			switch spec.Harness {
+			case daemon.PiHarness:
+				backend = pi.Backend{Binary: spec.CLIPath}
+			case daemon.CodexHarness:
+				backend = codex.Backend{Binary: spec.CLIPath}
+			case daemon.ClaudeHarness:
+				backend = claude.Backend{Binary: spec.CLIPath}
+			}
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			host = "unknown"
+		}
+		capacity := spec.Capacity
+		if capacity <= 0 {
+			capacity = 4
+		}
+		cfg := aw.Config{BaseURL: serverURL, ExecutorID: int64(spec.ExecutorID),
+			Token: spec.Credential, Capacity: capacity, Hostname: host,
+			ManagerCredential: spec.ManagerCredential, WorkerGeneration: int64(spec.WorkerGeneration)}
+		opts := executor.FileOptions{MemoryMode: "platform", MemoryRevision: "platform"}
+		return executor.Run(ctx, cfg, spec.StateDir, backend, nil, opts)
+	}
+}
+
+// workersCmd prints the manager's reconciled worker table. It reads the state file the
+// manager writes, so it works while the runtime runs and names the worker that failed.
+func workersCmd(args []string) bool {
+	asJSON := false
+	instance := ""
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--json":
+			asJSON = true
+		case args[i] == "--instance" && i+1 < len(args):
+			instance = args[i+1]
+			i++
+		}
+	}
+	layout, err := appdirs.Resolve(instance)
+	if err != nil {
+		log.Fatal(err)
+	}
+	path := filepath.Join(layout.State(), "workers.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Printf("no worker state at %s (runtime not running in managed mode?)\n", path)
+		return true
+	}
+	if asJSON {
+		fmt.Println(string(raw))
+		return true
+	}
+	var state struct {
+		UpdatedAt  string `json:"updatedAt"`
+		WorkerMode string `json:"workerMode"`
+		Workers    []struct {
+			ExecutorID int64  `json:"executorId"`
+			Provider   string `json:"provider"`
+			Mode       string `json:"mode"`
+			StartedAt  string `json:"startedAt"`
+			Restarts   int32  `json:"restarts"`
+			Panics     int32  `json:"panics"`
+			LastError  string `json:"lastError"`
+			Running    bool   `json:"running"`
+		} `json:"workers"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("mode=%s updatedAt=%s workers=%d\n", state.WorkerMode, state.UpdatedAt, len(state.Workers))
+	for _, w := range state.Workers {
+		health := "ok"
+		if !w.Running {
+			health = "DOWN"
+		} else if w.LastError != "" || w.Panics > 0 {
+			health = "degraded"
+		}
+		fmt.Printf("executor=%d provider=%s mode=%s health=%s restarts=%d panics=%d", w.ExecutorID, w.Provider, w.Mode, health, w.Restarts, w.Panics)
+		if w.LastError != "" {
+			fmt.Printf(" lastError=%q", w.LastError)
+		}
+		fmt.Println()
+	}
 	return true
 }

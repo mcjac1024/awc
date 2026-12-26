@@ -72,7 +72,9 @@ type frame struct {
 	Type, ID string
 	Success  bool
 	Data     json.RawMessage
-	Message  struct {
+	// Tool execution frames carry their payload inline, not under data.
+	ToolCallID, ToolName string
+	Message              struct {
 		Role, Model, StopReason, ErrorMessage string
 		Content                               json.RawMessage
 		Usage                                 struct{ Input, Output, CacheRead, CacheWrite int64 }
@@ -89,7 +91,7 @@ type process struct {
 // baseFlags is the isolation set the harness wants. Distributions differ in
 // which of these exist (omp 19 dropped --no-prompt-templates and --no-mcp), so
 // the set is intersected with what the binary advertises before launch.
-var baseFlags = []string{"--offline", "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-mcp"}
+var baseFlags = []string{"--offline", "--mode", "rpc", "--no-extensions", "--no-skills"}
 
 var flagCache sync.Map // binary -> map[string]bool
 
@@ -264,7 +266,10 @@ func (b Backend) Run(ctx context.Context, q harness.Request, h harness.Hooks) (h
 		if err = os.WriteFile(file, extension, 0600); err != nil {
 			return reply, err
 		}
-		args = append(args, "--tools", "switch_*", "-e", file)
+		// The extension registers switch_* tools at runtime via pi.registerTool.
+		// Passing --tools switch_* would make omp reject unknown tool names before
+		// the extension is even loaded, so only the extension file is passed.
+		args = append(args, "-e", file)
 	} else {
 		args = append(args, "--no-tools")
 	}
@@ -395,6 +400,14 @@ func (b Backend) Run(ctx context.Context, q harness.Request, h harness.Hooks) (h
 			}
 			if !f.Success {
 				return reply, errors.New("pi rejected RPC command")
+			}
+		case "tool_execution_start":
+			if h.Tool != nil && f.ToolName != "" {
+				h.Tool(f.ToolName)
+			}
+		case "tool_execution_end":
+			if h.ToolResult != nil && f.ToolName != "" {
+				h.ToolResult(f.ToolName)
 			}
 		case "message_end":
 			m := f.Message

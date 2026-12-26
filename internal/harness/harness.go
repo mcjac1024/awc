@@ -52,6 +52,11 @@ type Hooks struct {
 	// Ready installs a control for this turn only.
 	Ready   func(steer func(context.Context, string) error)
 	Message func(string)
+	// Tool reports one tool invocation the adapter observed. Only the tool name
+	// travels: arguments and paths stay on the executor.
+	Tool func(name string)
+	// ToolResult reports that the invocation finished.
+	ToolResult func(name string)
 }
 type Backend interface {
 	Version(context.Context) (string, error)

@@ -12,6 +12,8 @@
 | --- | --- | --- | --- | --- |
 | `dispatchId` | path | 整数 | 是 | 本次派单 ID，同一工单重新派发时可能不同。 |
 | `token` | query | 字符串 | 是 | 该派单执行器的连接令牌。 |
+| `X-Autowonder-Execution-Grant` | Header | JSON 对象 | 托管派单时 | 执行授权续租接口返回的最新 grant。 |
+| `resultOriginCapsule` | query | 字符串 | 托管派单时 | 本次派单检查点回执的原始 capsule。 |
 | `checkpointSeq` | multipart | 整数 | 是 | 该派单的检查点序号，使用正整数。 |
 | `checkpoint` | multipart | File | 是 | 非空的检查点归档文件。 |
 | `purpose` | multipart | 字符串 | 可选 | 完成任务用 COMPLETION；保存恢复点用 RECOVERY 或省略。 |
@@ -50,6 +52,8 @@ curl -X POST 'https://platform.example/api/daemon/dispatches/701/checkpoint?toke
 ```
 
 检查点文件最大为 50 MiB。检查点为空、超过大小限制或序号非正数时返回 HTTP 400。
+
+托管派单保留 `token` 查询参数认证，将最新 execution grant JSON 对象放在 `X-Autowonder-Execution-Grant` 请求头，并在查询参数中带上原始 `resultOriginCapsule`。续租不会替换 capsule。不要记录这两项凭证。
 
 普通表单参数也可放在查询字符串中，文件仍用 multipart 的 `checkpoint` 字段传送。相同派单、相同 `checkpointSeq` 重传时必须保持字节一致，否则返回 HTTP 409。需要随检查点上报元数据时，将 `checkpoint.json` 放在 tar.gz 归档根目录。 [DispatchCheckpointService.java](https://github.com/aliyun/alibabacloud-autowonder/blob/7856cd951f3e4b5cbe61286f09691b63a07fa0d7/src/main/java/com/aliyun/autowonder/dispatch/DispatchCheckpointService.java)
 

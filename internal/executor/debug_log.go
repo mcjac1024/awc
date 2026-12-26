@@ -92,7 +92,7 @@ func (d *dispatchLog) upload(ctx context.Context, c *aw.Client, q *aw.TaskDispat
 		channel = "RELAY"
 		path := fmt.Sprintf("debug/agent-%d-%d.log.gz", q.AgentID, q.DispatchID)
 		meta, _ := json.Marshal(map[string]any{"path": path, "sha256": input.SHA256, "truncated": truncated})
-		_, err = c.UploadArtifacts(ctx, q.DispatchID, []aw.UploadFile{{Name: path, Reader: bytes.NewReader(buf.Bytes())}}, result.ResultID+"-debug", []json.RawMessage{meta})
+		_, err = c.UploadArtifacts(ctx, q.DispatchID, []aw.UploadFile{{Name: path, Reader: bytes.NewReader(buf.Bytes())}}, result.ResultID+"-debug", []json.RawMessage{meta}, "")
 	}
 	meta := map[string]any{"status": "UPLOADED", "channel": channel, "sha256": input.SHA256, "sizeBytes": input.SizeBytes, "truncated": truncated}
 	if err != nil {

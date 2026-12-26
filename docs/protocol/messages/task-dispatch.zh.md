@@ -60,6 +60,8 @@
 | `mcpSecrets` | 对象 | 随本次配置 | 以不透明引用为键的本次 MCP 配置值。 |
 | `environmentVariables` | 对象 | 随本次配置 | 本次执行的环境变量名与字符串值。 |
 | `debugLog` | 对象 | 调试日志已开启 | 派单时指定是否采集调试日志及字节上限。 |
+| `executionGrant` | 对象 | 平台提供时 | 本次派单的短期执行授权。 |
+| `resultOriginCapsule` | 字符串 | 平台提供时 | 原始结果来源凭证；回执始终关联本次派单。 |
 
 ## 消息示例
 
@@ -111,6 +113,10 @@
 任务包 URL 过期时调用[刷新任务包下载地址](../http/package-url.zh.md)。执行完成后通过[上传产物](../http/artifacts.zh.md)和[上传检查点](../http/checkpoint.zh.md)准备结果。
 
 任务包内的文件和摘要格式见[任务包清单](../task-package.zh.md)。
+
+## 托管执行授权
+
+托管 `TASK_DISPATCH` 中两项凭证都缺失时，使用 `TASK_ADMISSION_PREPARE` 记下的 `requestId` 和 fence，携带 Worker Bearer Token 与 `X-Executor-Id` 向 `POST /api/runtime-execution/v1/claim` 发送 `{"requestId": <id>, "fence": <fence>}`。若已提供 grant 但未提供 capsule，则向 `POST /api/runtime-execution/v1/verify` 发送 `{"grant": <当前 grant>}` 并使用相同 Worker 认证获取 capsule。只有 capsule 而无 grant 属于不完整授权，拒绝执行，不要自行生成 grant。使用相同 Worker 认证向 `POST /api/runtime-execution/v1/renew` 发送 `{"grant": <当前 grant>}` 续租；成功后替换当前 grant，并保留同一执行返回的原始 capsule。托管 daemon HTTP 写请求在 `X-Autowonder-Execution-Grant` 中发送最新 grant JSON 对象，并按接口文档在指定字段或查询参数中传递 capsule。托管任务 WebSocket 回执携带最新 grant 与 capsule。不要记录这两项凭证。
 
 ## 相关协议
 

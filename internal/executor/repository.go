@@ -51,7 +51,8 @@ func gitCommand(ctx context.Context, network, local bool, args ...string) ([]byt
 		options = append(options, "-c", "protocol.http.allow=always", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always")
 	}
 	cmd := exec.CommandContext(ctx, "git", append(options, args...)...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_AUTHOR_NAME=AutoWonder", "GIT_COMMITTER_NAME=AutoWonder", "GIT_AUTHOR_EMAIL=executor@localhost", "GIT_COMMITTER_EMAIL=executor@localhost"}
+	author, mail := authorOf(ctx)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1", "GIT_AUTHOR_NAME=" + author, "GIT_COMMITTER_NAME=" + author, "GIT_AUTHOR_EMAIL=" + mail, "GIT_COMMITTER_EMAIL=" + mail}
 	if network {
 		for _, key := range []string{"HOME", "USERPROFILE", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "HTTPS_PROXY", "NO_PROXY", "GIT_SSL_CAINFO"} {
 			if v := os.Getenv(key); v != "" {

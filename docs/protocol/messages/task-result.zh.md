@@ -4,7 +4,7 @@
 
 执行器 → 平台。帧类型为 `TASK_RESULT`。
 
-V2 结果携带 `dispatchId`、`resultProtocolVersion: 2`、`resultId` 和 `success`。成功时关联已上传的完成检查点，失败时填写 `error`。
+V2 结果携带 `dispatchId`、`resultProtocolVersion: 2`、`resultId` 和 `success`。成功时关联已上传的完成检查点，失败时填写 `error`。托管结果还要携带本次派单最新的 `executionGrant` 和原始 `resultOriginCapsule`。
 
 ## 消息参数
 
@@ -24,6 +24,8 @@ V2 结果携带 `dispatchId`、`resultProtocolVersion: 2`、`resultId` 和 `succ
 | `handoff` | 对象 | 请求交接时 | 任务完成时建议交接的目标及类型。 |
 | `workflowPlan` | 对象 | 工作流发生变更时 | 任务成功后要应用的工作流计划。 |
 | `debugLog` | 对象 | 调试日志已开启 | 本次调试日志上传结果。 |
+| `executionGrant` | 对象 | 托管派单时 | 平台签发的最新执行授权。 |
+| `resultOriginCapsule` | 字符串 | 托管派单时 | 本次派单的原始结果来源凭证，续租时保持不变。 |
 
 ## 消息示例
 

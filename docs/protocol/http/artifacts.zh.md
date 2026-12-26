@@ -12,6 +12,8 @@
 | --- | --- | --- | --- | --- |
 | `dispatchId` | path | 整数 | 是 | 本次派单 ID，同一工单重新派发时可能不同。 |
 | `token` | query | 字符串 | 是 | 该派单执行器的连接令牌。 |
+| `X-Autowonder-Execution-Grant` | Header | JSON 对象 | 托管派单时 | 执行授权续租接口返回的最新 grant。 |
+| `resultOriginCapsule` | query | 字符串 | 托管派单时 | 本次派单产物回执的原始 capsule。 |
 | `files` | multipart | File | 是 | multipart 文件字段，可重复传多个文件。 |
 | `filesMetadata` | multipart | 字符串 | 可选 | 与 files 对应的 JSON 数组字符串，可附文件路径等元数据。 |
 | `idempotencyKey` | multipart | 字符串 | 可选 | 重发同一操作时沿用的幂等键。 |
@@ -48,6 +50,8 @@ curl -X POST 'https://platform.example/api/daemon/dispatches/701/artifacts?token
 ```
 
 一次请求最多上传 200 个文件。超出数量限制时返回 HTTP 400。
+
+托管派单保留 `token` 查询参数认证，同时将最新 execution grant JSON 对象放在 `X-Autowonder-Execution-Grant` 请求头，并在查询参数中带上原始 `resultOriginCapsule`。续租不会替换 capsule。不要记录这两项凭证。
 
 每个文件最大 50 MiB。`filesMetadata` 用 multipart 文本字段发送，值是 JSON 数组字符串。按上传顺序用数组下标关联 `files`；未提供对应的 `path` 时，平台使用 multipart 文件名。下例中第二个文件被拒绝，只需从该项的 `code` 读取原因。
 

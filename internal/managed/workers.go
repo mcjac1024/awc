@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +36,27 @@ type workerChild struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	restart int
+	// inProcess workers run inside the manager; exited reports that the goroutine returned.
+	inProcess bool
+	exited    atomic.Bool
+	// lastError keeps the most recent failure so `awc workers` can name the broken worker.
+	lastError atomic.Value
+	panics    atomic.Int32
+	restarts  atomic.Int32
+}
+
+// WorkerSpec carries everything an in-process worker needs to connect on its own.
+type WorkerSpec struct {
+	ExecutorID Decimal
+	Harness    string
+	Credential string
+	// ManagerCredential and WorkerGeneration are per binding, so they travel in the spec
+	// instead of the process-wide environment an in-process worker cannot vary.
+	ManagerCredential string
+	WorkerGeneration  Decimal
+	StateDir          string
+	Capacity          int
+	CLIPath           string
 }
 
 // Supervisor reconciles the desired binding list with running child processes.
@@ -45,6 +68,14 @@ type Supervisor struct {
 	Root       string
 	Log        func(string, ...any)
 	ProviderOf func(providerID string) string
+	// Runner replaces the worker subprocess with an in-process goroutine, which keeps the
+	// runtime at one OS process. A nil Runner keeps process isolation.
+	Runner func(context.Context, WorkerSpec) error
+	// StatePath receives the reconciled worker table so `awc workers` can report it from
+	// another process, including workers that already crashed.
+	StatePath string
+	// WorkerRunner is the LoopOptions name for Runner; both point at the same hook.
+	WorkerRunner func(context.Context, WorkerSpec) error
 	// ManagerCredential lets each worker attest admissions itself
 	// (POST /admissions/prepared requires the manager principal, not the worker one).
 	ManagerCredential string
@@ -139,11 +170,12 @@ func (s *Supervisor) Reconcile(ctx context.Context, client *Client, snapshot Des
 	for id, binding := range want {
 		child, ok := s.running[id]
 		if ok && child.proc.ConfigRef == binding.ConfigRef {
-			if child.cmd.ProcessState == nil {
+			if !child.exited.Load() && (child.cmd == nil || child.cmd.ProcessState == nil) {
 				alive = append(alive, child.proc)
 				continue
 			}
 			logf("worker %d: exited, restarting", id)
+			child.restarts.Add(1)
 			delete(s.running, id)
 		}
 		started, err := s.start(ctx, client, binding)
@@ -154,7 +186,68 @@ func (s *Supervisor) Reconcile(ctx context.Context, client *Client, snapshot Des
 		s.running[id] = started
 		alive = append(alive, started.proc)
 	}
+	s.persist()
 	return alive
+}
+
+// persist writes the worker table so an operator can inspect which worker is unhealthy
+// without attaching to the manager process.
+func (s *Supervisor) persist() {
+	if s.StatePath == "" {
+		return
+	}
+	type row struct {
+		ExecutorID int64  `json:"executorId"`
+		Provider   string `json:"provider"`
+		Mode       string `json:"mode"`
+		StartedAt  string `json:"startedAt"`
+		Restarts   int32  `json:"restarts"`
+		Panics     int32  `json:"panics"`
+		LastError  string `json:"lastError,omitempty"`
+		Running    bool   `json:"running"`
+	}
+	rows := make([]row, 0, len(s.running))
+	for id, child := range s.running {
+		mode := "process"
+		if child.inProcess {
+			mode = "in-process"
+		}
+		last := ""
+		if v, ok := child.lastError.Load().(string); ok {
+			last = v
+		}
+		rows = append(rows, row{
+			ExecutorID: id,
+			Provider:   child.proc.Provider,
+			Mode:       mode,
+			StartedAt:  child.proc.StartedAt.UTC().Format(time.RFC3339),
+			Restarts:   child.restarts.Load(),
+			Panics:     child.panics.Load(),
+			LastError:  last,
+			Running:    !child.exited.Load(),
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ExecutorID < rows[j].ExecutorID })
+	payload, err := json.MarshalIndent(map[string]any{
+		"updatedAt":  time.Now().UTC().Format(time.RFC3339),
+		"workerMode": s.workerMode(),
+		"workers":    rows,
+	}, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := s.StatePath + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, s.StatePath)
+}
+
+func (s *Supervisor) workerMode() string {
+	if s.Runner != nil {
+		return "in-process"
+	}
+	return "process"
 }
 
 func (s *Supervisor) start(ctx context.Context, client *Client, binding BindingSpec) (*workerChild, error) {
@@ -180,6 +273,10 @@ func (s *Supervisor) start(ctx context.Context, client *Client, binding BindingS
 	wsURL := strings.Replace(s.ServerURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
 	wsURL = strings.TrimSuffix(wsURL, "/") + "/ws/executor"
+
+	if s.Runner != nil {
+		return s.startInProcess(ctx, binding, auth, harness, root, s.logfOrNop()), nil
+	}
 
 	args := []string{"connect",
 		"--ws-url", wsURL,
@@ -248,6 +345,70 @@ func (s *Supervisor) start(ctx context.Context, client *Client, binding BindingS
 // launchOptions converts the platform's frozen launch config into CLI flags.
 // Only the documented keys are forwarded; anything else is left to the CLI's
 // own configuration rather than guessed into a flag.
+func (s *Supervisor) logfOrNop() func(string, ...any) {
+	if s.Log == nil {
+		return func(string, ...any) {}
+	}
+	return s.Log
+}
+
+// startInProcess runs the worker inside the manager process. It keeps the same
+// supervision contract: the goroutine owns one executor connection, and the
+// supervisor restarts it once it returns.
+func (s *Supervisor) startInProcess(ctx context.Context, binding BindingSpec, auth BindingAuthorization,
+	harness, root string, logf func(string, ...any)) *workerChild {
+	workerCtx, cancel := context.WithCancel(ctx)
+	child := &workerChild{
+		cancel:    cancel,
+		done:      make(chan struct{}),
+		inProcess: true,
+		proc: WorkerProcess{
+			ExecutorID:   binding.ExecutorID,
+			Generation:   auth.WorkerGeneration,
+			ConfigRef:    auth.ConfigRef,
+			ConfigSha256: auth.ConfigSha256,
+			ConfigVer:    auth.ConfigVersion,
+			Provider:     harness,
+			DataRoot:     root,
+			StartedAt:    time.Now(),
+			State:        "IDLE",
+		},
+	}
+	cliPath := ""
+	if s.ProviderOf != nil {
+		cliPath = s.ProviderOf(harness)
+	}
+	spec := WorkerSpec{
+		ExecutorID:        binding.ExecutorID,
+		Harness:           harness,
+		Credential:        auth.Credential,
+		ManagerCredential: s.ManagerCredential,
+		WorkerGeneration:  auth.WorkerGeneration,
+		StateDir:          filepath.Join(root, "runtime"),
+		Capacity:          4,
+		CLIPath:           cliPath,
+	}
+	go func() {
+		defer close(child.done)
+		defer child.exited.Store(true)
+		// One worker must not take the runtime with it: a panic is contained here and the
+		// supervisor starts a fresh worker on the next reconcile.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				child.panics.Add(1)
+				child.lastError.Store(fmt.Sprintf("panic: %v", recovered))
+				logf("worker %d: in-process worker panicked: %v", int64(binding.ExecutorID), recovered)
+			}
+		}()
+		if err := s.Runner(workerCtx, spec); err != nil && workerCtx.Err() == nil {
+			child.lastError.Store(err.Error())
+			logf("worker %d: in-process worker stopped: %v", int64(binding.ExecutorID), err)
+		}
+	}()
+	logf("worker %d: started in-process provider=%s", int64(binding.ExecutorID), harness)
+	return child
+}
+
 func launchOptions(raw json.RawMessage) [][2]string {
 	if len(raw) == 0 {
 		return nil

@@ -42,7 +42,30 @@ type RecoveryClaim struct {
 	Allowed              bool              `json:"allowed"`
 	Status               string            `json:"status"`
 	EnvironmentVariables map[string]string `json:"environmentVariables"`
+	ExecutionGrant       *ExecutionGrant   `json:"executionGrant,omitempty"`
+	ResultOriginCapsule  string            `json:"resultOriginCapsule,omitempty"`
 }
+
+// ExecutionGrantProvider returns the current grant for one execution. Resolve it
+// for each request so a long-running job uses the latest lease after renewal.
+type ExecutionGrantProvider func() *ExecutionGrant
+
+type executionGrantProviderKey struct{}
+
+// WithExecutionGrantProvider attaches a request-scoped source for the current
+// execution grant. It never stores or logs the grant outside the request context.
+func WithExecutionGrantProvider(ctx context.Context, provider ExecutionGrantProvider) context.Context {
+	return context.WithValue(ctx, executionGrantProviderKey{}, provider)
+}
+
+func executionGrantFromContext(ctx context.Context) *ExecutionGrant {
+	provider, ok := ctx.Value(executionGrantProviderKey{}).(ExecutionGrantProvider)
+	if !ok || provider == nil {
+		return nil
+	}
+	return provider()
+}
+
 type CheckpointReceipt struct {
 	CheckpointSeq int64  `json:"checkpointSeq"`
 	SHA256        string `json:"sha256"`
@@ -94,6 +117,15 @@ func (c *Client) request(ctx context.Context, method, path string, params url.Va
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if method != http.MethodGet && method != http.MethodOptions {
+		if grant := executionGrantFromContext(ctx); grant != nil {
+			encoded, err := json.Marshal(grant)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("X-Autowonder-Execution-Grant", string(encoded))
+		}
+	}
 	resp, err := c.hook.DoHTTP(&c.http, req, path)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -144,7 +176,21 @@ func (c *Client) RefreshCheckpoint(ctx context.Context, id, seq int64) (v Checkp
 	return
 }
 func (c *Client) Claim(ctx context.Context, id int64) (v RecoveryClaim, err error) {
-	err = c.post(ctx, id, "recovery-claim", nil, "", nil, &v)
+	grant := executionGrantFromContext(ctx)
+	if grant == nil {
+		err = c.post(ctx, id, "recovery-claim", nil, "", nil, &v)
+		return
+	}
+	body, err := json.Marshal(struct {
+		Grant *ExecutionGrant `json:"grant"`
+	}{Grant: grant})
+	if err != nil {
+		return v, err
+	}
+	// The recovery endpoint checks both values. Freeze one grant snapshot so the
+	// header and body cannot diverge if the provider renews concurrently.
+	ctx = WithExecutionGrantProvider(ctx, func() *ExecutionGrant { return grant })
+	err = c.post(ctx, id, "recovery-claim", nil, "application/json", bytes.NewReader(body), &v)
 	return
 }
 
@@ -157,6 +203,7 @@ type CheckpointUpload struct {
 	File                                                                    UploadFile
 	Seq                                                                     int64
 	Purpose, ResultID, Provider, ProviderSessionID, RuntimeID, ActiveStepID string
+	ResultOriginCapsule                                                     string
 }
 
 // Interleave multipart headers with the original readers to stream archives
@@ -196,21 +243,25 @@ func (c *Client) UploadCheckpoint(ctx context.Context, id int64, in CheckpointUp
 	if err != nil {
 		return v, err
 	}
-	err = c.post(ctx, id, "checkpoint", nil, typ, body, &v)
+	var params url.Values
+	if in.ResultOriginCapsule != "" {
+		params = url.Values{"resultOriginCapsule": {in.ResultOriginCapsule}}
+	}
+	err = c.post(ctx, id, "checkpoint", params, typ, body, &v)
 	if err == nil && (v.CheckpointSeq != in.Seq || v.SHA256 == "" || v.ResultID != in.ResultID || (in.Purpose == "COMPLETION" && v.Purpose != "COMPLETION")) {
 		err = errors.New("checkpoint receipt does not match upload")
 	}
 	return
 }
-func (c *Client) UploadArtifacts(ctx context.Context, id int64, files []UploadFile, key string, metadata []json.RawMessage) (v ArtifactsReceipt, err error) {
-	return c.uploadFiles(ctx, id, "artifacts", files, key, metadata)
+func (c *Client) UploadArtifacts(ctx context.Context, id int64, files []UploadFile, key string, metadata []json.RawMessage, capsule string) (v ArtifactsReceipt, err error) {
+	return c.uploadFiles(ctx, id, "artifacts", files, key, metadata, capsule)
 }
 
 func (c *Client) UploadDiagnostics(ctx context.Context, id int64, files []UploadFile, key string, metadata []json.RawMessage) (ArtifactsReceipt, error) {
-	return c.uploadFiles(ctx, id, "diagnostics", files, key, metadata)
+	return c.uploadFiles(ctx, id, "diagnostics", files, key, metadata, "")
 }
 
-func (c *Client) uploadFiles(ctx context.Context, id int64, endpoint string, files []UploadFile, key string, metadata []json.RawMessage) (v ArtifactsReceipt, err error) {
+func (c *Client) uploadFiles(ctx context.Context, id int64, endpoint string, files []UploadFile, key string, metadata []json.RawMessage, capsule string) (v ArtifactsReceipt, err error) {
 	if len(files) == 0 || len(files) > 200 {
 		return v, errors.New("expected 1–200 files")
 	}
@@ -229,7 +280,11 @@ func (c *Client) uploadFiles(ctx context.Context, id int64, endpoint string, fil
 	if err != nil {
 		return v, err
 	}
-	if err = c.post(ctx, id, endpoint, nil, typ, body, &v); err != nil {
+	var params url.Values
+	if capsule != "" {
+		params = url.Values{"resultOriginCapsule": {capsule}}
+	}
+	if err = c.post(ctx, id, endpoint, params, typ, body, &v); err != nil {
 		return
 	}
 	if len(v.Files) != len(files) {

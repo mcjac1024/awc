@@ -35,20 +35,21 @@ type job struct {
 	conversation, attempt    int64
 }
 type runtime struct {
-	launch         launchConfig
-	cleanups       chan *aw.WorkitemWorkspaceCleanup
-	restartID      string
-	restartHistory []string
-	draining       string
-	idle           chan struct{}
-	shutdown       context.CancelCauseFunc
-	nativeHooks    bool
-	codexBinary    string
-	hook           aw.EventHook
-	executorID     int64
-	upgrades       upgradeState
-	questions      map[string]*pendingQuestion
-	files          FileOptions
+	launch            launchConfig
+	cleanups          chan *aw.WorkitemWorkspaceCleanup
+	restartID         string
+	restartHistory    []string
+	draining          string
+	idle              chan struct{}
+	shutdown          context.CancelCauseFunc
+	nativeHooks       bool
+	codexBinary       string
+	hook              aw.EventHook
+	executorID        int64
+	managerCredential string
+	upgrades          upgradeState
+	questions         map[string]*pendingQuestion
+	files             FileOptions
 	*aw.Endpoint
 	sources                            map[string]string
 	ctx                                context.Context
@@ -101,7 +102,7 @@ func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sour
 	}
 	owned, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	r := &runtime{hook: cfg.EventHook, shutdown: cancel, executorID: cfg.ExecutorID, base: cfg.BaseURL, sources: sources, client: c, workerToken: cfg.Token, ctx: owned, backend: b, capacity: cfg.Capacity, started: time.Now().UTC().Format(time.RFC3339Nano), tasks: map[int64]*job{}, turns: map[int64]*job{}}
+	r := &runtime{managerCredential: cfg.ManagerCredential, hook: cfg.EventHook, shutdown: cancel, executorID: cfg.ExecutorID, base: cfg.BaseURL, sources: sources, client: c, workerToken: cfg.Token, ctx: owned, backend: b, capacity: cfg.Capacity, started: time.Now().UTC().Format(time.RFC3339Nano), tasks: map[int64]*job{}, turns: map[int64]*job{}}
 	if b, ok := b.(interface{ Executable() string }); ok {
 		r.codexBinary = b.Executable()
 	}
@@ -227,6 +228,7 @@ func (r *runtime) Reconnecting() {
 }
 
 func (r *runtime) send(m aw.Outgoing) error {
+	r.injectProof(m)
 	r.delivery.Lock()
 	defer r.delivery.Unlock()
 	s := r.session
@@ -234,6 +236,73 @@ func (r *runtime) send(m aw.Outgoing) error {
 	defer cancel()
 	return r.Endpoint.Send(ctx, s, m)
 }
+
+// injectProof attaches the execution grant + result origin capsule to every
+// managed business frame (TASK_* and CONVERSATION_TURN_*). The platform rejects
+// any such frame from a managed executor that lacks them, so this is done
+// centrally for all call sites. Dispatch frames key on dispatchId; conversation
+// frames key on turnId.
+func (r *runtime) injectProof(m aw.Outgoing) {
+	var id int64
+	var grant **aw.ExecutionGrant
+	var capsule *string
+	switch f := m.(type) {
+	case *aw.TaskAck:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskProgress:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskResult:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskBusy:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskGuidanceAck:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskSteerAck:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.ArtifactUploaded:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskHandoff:
+		id, grant, capsule = f.DispatchID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.TaskPaused:
+		id, capsule = f.DispatchID, &f.ResultOriginCapsule
+	case *aw.TaskPauseFailed:
+		id, capsule = f.DispatchID, &f.ResultOriginCapsule
+	case *aw.ConversationTurnEvent:
+		id, grant, capsule = f.TurnID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	case *aw.ConversationTurnAck:
+		id, capsule = f.TurnID, &f.ResultOriginCapsule
+	case *aw.ConversationElicitationReplyAck:
+		id, grant, capsule = f.TurnID, &f.ExecutionGrant, &f.ResultOriginCapsule
+	default:
+		return
+	}
+	if id <= 0 {
+		return
+	}
+	p, ok := recallProof(id)
+	if !ok {
+		return
+	}
+	// Always echo the stored proof, never the copy captured when the frame was
+	// built: renewal replaces the grant every ~20s, and a lease that expired
+	// mid-task is rejected as "invalid execution proof".
+	if grant != nil && p.grant != nil {
+		*grant = p.grant
+	}
+	if capsule != nil && p.capsule != "" {
+		*capsule = p.capsule
+	}
+}
+func (r *runtime) proofContext(ctx context.Context, id int64) context.Context {
+	return aw.WithExecutionGrantProvider(ctx, func() *aw.ExecutionGrant {
+		proof, ok := recallProof(id)
+		if !ok {
+			return nil
+		}
+		return proof.grant
+	})
+}
+
 func (r *runtime) report(m aw.Outgoing) {
 	if err := r.send(m); err != nil {
 		log.Printf("send %s: %v", m.Kind(), err)

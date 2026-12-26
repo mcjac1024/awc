@@ -52,21 +52,29 @@ type TaskDispatch struct {
 	MCPSecrets                 map[string]string     `json:"mcpSecrets,omitzero"`
 	EnvironmentVariables       map[string]string     `json:"environmentVariables,omitzero"`
 	DebugLog                   json.RawMessage       `json:"debugLog,omitzero"`
+	// Managed dispatches carry the platform-issued result-origin capsule and the
+	// execution grant. Echo them on the result so the platform accepts the receipt.
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskDispatch) Kind() string { return "TASK_DISPATCH" }
 func (*TaskDispatch) incoming()    {}
 
 type TaskAck struct {
-	DispatchID int64 `json:"dispatchId,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskAck) Kind() string { return "TASK_ACK" }
 func (*TaskAck) outgoing()    {}
 
 type TaskBusy struct {
-	DispatchID int64  `json:"dispatchId,omitzero"`
-	Reason     string `json:"reason,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	Reason              string          `json:"reason,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskBusy) Kind() string { return "TASK_BUSY" }
@@ -82,8 +90,10 @@ type TaskProgress struct {
 	DispatchID    int64           `json:"dispatchId,omitzero"`
 	EventType     string          `json:"eventType,omitzero"`
 	Message       string          `json:"message,omitzero"`
-	StepOrder     int64           `json:"stepOrder,omitzero"`
-	StepName      string          `json:"stepName,omitzero"`
+	StepOrder           int64           `json:"stepOrder,omitzero"`
+	StepName            string          `json:"stepName,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskProgress) Kind() string { return "TASK_PROGRESS" }
@@ -104,6 +114,8 @@ type TaskResult struct {
 	Handoff               json.RawMessage `json:"handoff,omitzero"`
 	WorkflowPlan          json.RawMessage `json:"workflowPlan,omitzero"`
 	DebugLog              json.RawMessage `json:"debugLog,omitzero"`
+	ResultOriginCapsule   string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant        *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskResult) Kind() string { return "TASK_RESULT" }
@@ -135,27 +147,31 @@ func (*TaskPause) Kind() string { return "TASK_PAUSE" }
 func (*TaskPause) incoming()    {}
 
 type TaskPaused struct {
-	DispatchID       int64  `json:"dispatchId,omitzero"`
-	CheckpointSeq    int64  `json:"checkpointSeq,omitzero"`
-	CheckpointSHA256 string `json:"checkpointSha256,omitzero"`
+	DispatchID          int64  `json:"dispatchId,omitzero"`
+	CheckpointSeq       int64  `json:"checkpointSeq,omitzero"`
+	CheckpointSHA256    string `json:"checkpointSha256,omitzero"`
+	ResultOriginCapsule string `json:"resultOriginCapsule,omitempty"`
 }
 
 func (*TaskPaused) Kind() string { return "TASK_PAUSED" }
 func (*TaskPaused) outgoing()    {}
 
 type TaskPauseFailed struct {
-	DispatchID int64  `json:"dispatchId,omitzero"`
-	Error      string `json:"error,omitzero"`
+	DispatchID          int64  `json:"dispatchId,omitzero"`
+	Error               string `json:"error,omitzero"`
+	ResultOriginCapsule string `json:"resultOriginCapsule,omitempty"`
 }
 
 func (*TaskPauseFailed) Kind() string { return "TASK_PAUSE_FAILED" }
 func (*TaskPauseFailed) outgoing()    {}
 
 type TaskHandoff struct {
-	DispatchID int64  `json:"dispatchId,omitzero"`
-	WorkitemID int64  `json:"workitemId,omitzero"`
-	To         string `json:"to,omitzero"`
-	ToType     string `json:"toType,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	WorkitemID          int64           `json:"workitemId,omitzero"`
+	To                  string          `json:"to,omitzero"`
+	ToType              string          `json:"toType,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskHandoff) Kind() string { return "TASK_HANDOFF" }
@@ -189,12 +205,14 @@ func (*TaskGuidance) Kind() string { return "TASK_GUIDANCE" }
 func (*TaskGuidance) incoming()    {}
 
 type TaskGuidanceAck struct {
-	GuidanceID    int64           `json:"guidanceId,omitzero"`
-	DispatchID    int64           `json:"dispatchId,omitzero"`
-	Status        string          `json:"status,omitzero"`
-	ReplyMarkdown string          `json:"replyMarkdown,omitzero"`
-	Error         string          `json:"error,omitzero"`
-	WorkflowPlan  json.RawMessage `json:"workflowPlan,omitzero"`
+	GuidanceID          int64           `json:"guidanceId,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	Status              string          `json:"status,omitzero"`
+	ReplyMarkdown       string          `json:"replyMarkdown,omitzero"`
+	Error               string          `json:"error,omitzero"`
+	WorkflowPlan        json.RawMessage `json:"workflowPlan,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskGuidanceAck) Kind() string { return "TASK_GUIDANCE_ACK" }
@@ -211,22 +229,26 @@ func (*TaskSteer) Kind() string { return "TASK_STEER" }
 func (*TaskSteer) incoming()    {}
 
 type TaskSteerAck struct {
-	DispatchID int64  `json:"dispatchId,omitzero"`
-	GuidanceID int64  `json:"guidanceId,omitzero"`
-	Status     string `json:"status,omitzero"`
-	Error      string `json:"error,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	GuidanceID          int64           `json:"guidanceId,omitzero"`
+	Status              string          `json:"status,omitzero"`
+	Error               string          `json:"error,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*TaskSteerAck) Kind() string { return "TASK_STEER_ACK" }
 func (*TaskSteerAck) outgoing()    {}
 
 type ArtifactUploaded struct {
-	DispatchID   int64  `json:"dispatchId,omitzero"`
-	Name         string `json:"name,omitzero"`
-	ArtifactType string `json:"artifactType,omitzero"`
-	OSSRef       string `json:"ossRef,omitzero"`
-	Size         int64  `json:"size,omitzero"`
-	MetaJSON     string `json:"metaJson,omitzero"`
+	DispatchID          int64           `json:"dispatchId,omitzero"`
+	Name                string          `json:"name,omitzero"`
+	ArtifactType        string          `json:"artifactType,omitzero"`
+	OSSRef              string          `json:"ossRef,omitzero"`
+	Size                int64           `json:"size,omitzero"`
+	MetaJSON            string          `json:"metaJson,omitzero"`
+	ResultOriginCapsule string          `json:"resultOriginCapsule,omitempty"`
+	ExecutionGrant      *ExecutionGrant `json:"executionGrant,omitempty"`
 }
 
 func (*ArtifactUploaded) Kind() string { return "ARTIFACT_UPLOADED" }

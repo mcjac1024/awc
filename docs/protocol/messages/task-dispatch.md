@@ -60,6 +60,8 @@ The platform identifies the dispatch by `dispatchId` and its recipient by `execu
 | `mcpSecrets` | Object | When configured | Per-execution MCP configuration values keyed by opaque references. |
 | `environmentVariables` | Object | When configured | Environment variable names and string values for this execution. |
 | `debugLog` | Object | Debug logging enabled | Dispatch directive enabling debug logs and setting a byte limit. |
+| `executionGrant` | Object | When supplied | Platform-issued, short-lived execution authority for this dispatch. |
+| `resultOriginCapsule` | String | When supplied | Original result-origin proof; keep it with the dispatch for receipts. |
 
 ## Example frame
 
@@ -111,6 +113,10 @@ For portable recovery, try `resumeCheckpointCandidates` in order. Each entry con
 When the package URL expires, [refresh the package URL](../http/package-url.md). After execution, [upload artifacts](../http/artifacts.md) and [upload the checkpoint](../http/checkpoint.md) before reporting success.
 
 For archive contents and per-file digests see [Task package manifest](../task-package.md).
+
+## Managed execution authority
+
+If both proof fields are absent from a managed `TASK_DISPATCH`, use the remembered `requestId` and fence from `TASK_ADMISSION_PREPARE` to call `POST /api/runtime-execution/v1/claim` with `{"requestId": <id>, "fence": <fence>}` and the Worker bearer token plus `X-Executor-Id`. If the grant is present but the capsule is absent, call `POST /api/runtime-execution/v1/verify` with `{"grant": <current grant>}` and the same Worker authentication. A capsule without a grant is incomplete authority; reject it rather than inventing a grant. Renew the grant with `POST /api/runtime-execution/v1/renew`, sending `{"grant": <current grant>}` with the same Worker authentication. Replace the current grant after a successful renewal and preserve the original capsule with the same execution. For managed daemon HTTP writes, send the latest grant as a JSON object in `X-Autowonder-Execution-Grant` and pass the capsule in the endpoint's documented field or query parameter. Managed task WebSocket frames echo the latest grant and capsule. Never log either value.
 
 ## Related protocol
 

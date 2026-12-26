@@ -41,8 +41,6 @@ var Descriptors = []Descriptor{
 	{Name: "pi", Commands: []string{"pi", "omp"}, Capabilities: []string{"model", "reasoning", "contextWindow"}},
 	{Name: "codex", Commands: []string{"codex"}, Capabilities: []string{"model", "reasoning"}},
 	{Name: "claude", Commands: []string{"claude"}, Capabilities: []string{"model", "reasoning"}},
-	{Name: "cursor", Commands: []string{"cursor-agent"}, Capabilities: []string{"model"}},
-	{Name: "qoder", Commands: []string{"qodercli"}, Capabilities: []string{"model", "reasoning", "contextWindow"}},
 }
 
 // versionTimeout bounds a single `--version` probe. A CLI that hangs must not

@@ -1,6 +1,7 @@
 package autowonder
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -91,7 +92,7 @@ func TestDispatchHTTP(t *testing.T) {
 	if err != nil || receipt.ResultID != resultID {
 		t.Fatal(receipt, err)
 	}
-	res, err := c.UploadArtifacts(ctx, 701, []UploadFile{{"first", strings.NewReader("a")}, {"second", strings.NewReader("b")}}, "retry-1", []json.RawMessage{json.RawMessage(`{"path":"first"}`), json.RawMessage(`{"path":"second"}`)})
+	res, err := c.UploadArtifacts(ctx, 701, []UploadFile{{"first", strings.NewReader("a")}, {"second", strings.NewReader("b")}}, "retry-1", []json.RawMessage{json.RawMessage(`{"path":"first"}`), json.RawMessage(`{"path":"second"}`)}, "")
 	if err == nil || len(res.Files) != 2 || res.Files[1].Code != "INVALID_PATH" {
 		t.Fatal(res, err)
 	}
@@ -112,6 +113,107 @@ func TestDispatchHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestManagedRecoveryClaimCarriesOneGrantSnapshot(t *testing.T) {
+	dispatchID := "701"
+	grant := ExecutionGrant{
+		Fence:     ExecutionFence{ExecutorID: "42", WorkerGeneration: "3", ExecutionEpoch: "9", DispatchID: &dispatchID, Attempt: "1"},
+		ExpiresAt: "2026-12-25T10:00:00Z", CredentialRef: "example-old",
+	}
+	refreshed := grant
+	refreshed.ExpiresAt = "2026-12-25T10:01:00Z"
+	refreshed.CredentialRef = "example-new"
+	wantHeader, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/daemon/dispatches/701/recovery-claim" || r.URL.Query().Get("token") != "worker-token" {
+			http.Error(w, "bad recovery request", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Grant ExecutionGrant `json:"grant"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		var headerGrant ExecutionGrant
+		if err := json.Unmarshal([]byte(r.Header.Get("X-Autowonder-Execution-Grant")), &headerGrant); err != nil {
+			t.Errorf("missing or invalid grant header: %v", err)
+			return
+		}
+		bodyJSON, _ := json.Marshal(body.Grant)
+		headerJSON, _ := json.Marshal(headerGrant)
+		if !bytes.Equal(bodyJSON, wantHeader) || !bytes.Equal(headerJSON, wantHeader) {
+			t.Errorf("recovery body/header did not use one grant snapshot")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(RecoveryClaim{
+			Allowed: true, Status: "RUNNING", ExecutionGrant: &refreshed, ResultOriginCapsule: "origin-after-recovery",
+		})
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, ExecutorID: 42, Token: "worker-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithExecutionGrantProvider(context.Background(), func() *ExecutionGrant { return &grant })
+	claim, err := client.Claim(ctx, 701)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claim.Allowed || claim.ExecutionGrant == nil || claim.ExecutionGrant.CredentialRef != refreshed.CredentialRef || claim.ResultOriginCapsule != "origin-after-recovery" {
+		t.Fatalf("managed recovery proof was not returned: %+v", claim)
+	}
+}
+
+func TestManagedArtifactAndCheckpointWritesCarryProof(t *testing.T) {
+	dispatchID := "701"
+	grant := ExecutionGrant{
+		Fence:     ExecutionFence{ExecutorID: "42", WorkerGeneration: "3", ExecutionEpoch: "9", DispatchID: &dispatchID, Attempt: "1"},
+		ExpiresAt: "2026-12-25T10:00:00Z", CredentialRef: "example-current",
+	}
+	wantHeader, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const resultID = "00000000-0000-4000-8000-000000000701"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "worker-token" || r.URL.Query().Get("resultOriginCapsule") != "origin-701" {
+			http.Error(w, "missing worker or origin proof", http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("X-Autowonder-Execution-Grant") != string(wantHeader) {
+			http.Error(w, "missing current execution grant", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/daemon/dispatches/701/artifacts":
+			_, _ = io.WriteString(w, `{"files":[{"index":0,"path":"result.md","status":"ACCEPTED"}]}`)
+		case "/api/daemon/dispatches/701/checkpoint":
+			_, _ = io.WriteString(w, `{"checkpointSeq":1,"sha256":"sha256:abc","sizeBytes":4,"purpose":"COMPLETION","resultId":"`+resultID+`"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(Config{BaseURL: server.URL, ExecutorID: 42, Token: "worker-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithExecutionGrantProvider(context.Background(), func() *ExecutionGrant { return &grant })
+	if _, err := client.UploadArtifacts(ctx, 701, []UploadFile{{Name: "result.md", Reader: strings.NewReader("done")}}, "artifact-key", nil, "origin-701"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.UploadCheckpoint(ctx, 701, CheckpointUpload{
+		File: UploadFile{Name: "checkpoint.tar.gz", Reader: strings.NewReader("data")},
+		Seq:  1, Purpose: "COMPLETION", ResultID: resultID, ResultOriginCapsule: "origin-701",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHTTPRedirectDoesNotForwardToken(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed authenticated redirect") }))
 	defer target.Close()

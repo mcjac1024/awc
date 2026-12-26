@@ -4,7 +4,7 @@ English | [中文](task-result.zh.md)
 
 Executor → platform. Frame type: `TASK_RESULT`.
 
-A V2 result carries `dispatchId`, `resultProtocolVersion: 2`, `resultId` and `success`. Reference the uploaded completion checkpoint on success and supply `error` on failure.
+A V2 result carries `dispatchId`, `resultProtocolVersion: 2`, `resultId` and `success`. Reference the uploaded completion checkpoint on success and supply `error` on failure. A managed result also carries the latest `executionGrant` and the original `resultOriginCapsule` for this dispatch.
 
 ## Message fields
 
@@ -24,6 +24,8 @@ A V2 result carries `dispatchId`, `resultProtocolVersion: 2`, `resultId` and `su
 | `handoff` | Object | When proposing a handoff | Proposed handoff target and type at completion. |
 | `workflowPlan` | Object | When reporting workflow changes | Workflow plan to apply after successful execution. |
 | `debugLog` | Object | Debug logging enabled | Upload outcome for this dispatch’s debug log. |
+| `executionGrant` | Object | Managed dispatch | Latest platform-issued execution authority. |
+| `resultOriginCapsule` | String | Managed dispatch | Original result-origin proof for this dispatch, unchanged across renewals. |
 
 ## Example frame
 

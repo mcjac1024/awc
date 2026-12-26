@@ -12,6 +12,8 @@ Save the archive to checkpointUploadPath. This example uploads a completion chec
 | --- | --- | --- | --- | --- |
 | `dispatchId` | path | Integer | Yes | ID of this dispatch attempt for the work item. |
 | `token` | query | String | Yes | Connection token of the executor assigned to this dispatch. |
+| `X-Autowonder-Execution-Grant` | Header | JSON object | Managed dispatch | Latest grant returned by the execution renewal endpoint. |
+| `resultOriginCapsule` | query | String | Managed dispatch | Original capsule for this dispatch's checkpoint receipt. |
 | `checkpointSeq` | multipart | Integer | Yes | Positive checkpoint sequence number for the dispatch. |
 | `checkpoint` | multipart | File | Yes | Nonempty checkpoint archive file. |
 | `purpose` | multipart | String | Optional | Use COMPLETION for a completed task. For a recovery checkpoint use RECOVERY or omit. |
@@ -50,6 +52,8 @@ curl -X POST 'https://platform.example/api/daemon/dispatches/701/checkpoint?toke
 ```
 
 The checkpoint file limit is 50 MiB. An empty or oversized file, or a nonpositive sequence number, yields HTTP 400.
+
+For a managed dispatch, retain the executor token in the `token` query parameter, send the latest grant as a JSON object in `X-Autowonder-Execution-Grant`, and include the original `resultOriginCapsule` in the query. Renewal does not replace the capsule. Do not log either credential.
 
 Scalar form parameters can also be sent in the query string. Send the file as the multipart `checkpoint` part. A retry with the same dispatch and `checkpointSeq` must contain identical bytes or the server returns HTTP 409. To include checkpoint metadata, put `checkpoint.json` at the root of a tar.gz archive. [DispatchCheckpointService.java](https://github.com/aliyun/alibabacloud-autowonder/blob/7856cd951f3e4b5cbe61286f09691b63a07fa0d7/src/main/java/com/aliyun/autowonder/dispatch/DispatchCheckpointService.java)
 

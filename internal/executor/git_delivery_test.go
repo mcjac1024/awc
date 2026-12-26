@@ -324,3 +324,58 @@ func TestDispatchHookStopsBeforeModel(t *testing.T) {
 		t.Fatalf("hook stderr %q: %v", data, err)
 	}
 }
+
+// A retry of the same delivery round starts from the platform base while the branch already
+// holds the earlier push. The delivery must land on top of that tip, not fail as a non-fast-forward.
+func TestGitDeliveryRebasesOntoBranchPushedByEarlierAttempt(t *testing.T) {
+	f := newGitFixture(t)
+	dir, repos := prepareFixture(t, f.pkg)
+	first := &repos[0]
+	if err := os.WriteFile(filepath.Join(first.workDir, "first.txt"), []byte("first\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(summary, message string) string {
+		b, _ := json.Marshal(codeReply{Success: true, Summary: summary,
+			Repositories: []deliveryIntent{{"project", "push", "feature/retry", message}}})
+		return string(b)
+	}
+	if _, err := prepareDelivery(t.Context(), dir, "id-1", "thread", reply("one", "first change"), repos, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.publish(t.Context()); err != nil {
+		t.Fatalf("first publish: %v", err)
+	}
+	firstHead := testGit(t, "--git-dir", f.remote, "rev-parse", "refs/heads/feature/retry")
+	if firstHead != first.head {
+		t.Fatal("first push not recorded")
+	}
+
+	// Second attempt prepares again from the same platform base and changes another file.
+	retryDir, retryRepos := prepareFixture(t, f.pkg)
+	second := &retryRepos[0]
+	if second.base != f.base {
+		t.Fatal("retry should start from the platform base")
+	}
+	if err := os.WriteFile(filepath.Join(second.workDir, "second.txt"), []byte("second\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareDelivery(t.Context(), retryDir, "id-2", "thread", reply("two", "second change"), retryRepos, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.publish(t.Context()); err != nil {
+		t.Fatalf("retry publish: %v", err)
+	}
+	tip := testGit(t, "--git-dir", f.remote, "rev-parse", "refs/heads/feature/retry")
+	if tip != second.head {
+		t.Fatal("retry push not recorded")
+	}
+	if _, err := git(t.Context(), "--git-dir", f.remote, "merge-base", "--is-ancestor", firstHead, tip); err != nil {
+		t.Fatal("earlier delivery was dropped")
+	}
+	if _, err := git(t.Context(), "--git-dir", f.remote, "cat-file", "-e", tip+":first.txt"); err != nil {
+		t.Fatal("earlier file lost in the retry")
+	}
+	if _, err := git(t.Context(), "--git-dir", f.remote, "cat-file", "-e", tip+":second.txt"); err != nil {
+		t.Fatal("retry file missing")
+	}
+}
