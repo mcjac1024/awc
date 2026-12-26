@@ -59,6 +59,13 @@ func packageText(path string, task bool, spec *harness.Request) (string, error) 
 			return "", err
 		}
 		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			// Deliverables produced by another teammate can be binary (images, archives). They are
+			// reference material the model cannot read as text, so note them and keep going instead
+			// of failing the whole task; only prompt files must stay text.
+			if strings.HasPrefix(f.Name, "teammates/") || strings.HasPrefix(f.Name, "artifacts/") {
+				fmt.Fprintf(&text, "\nBinary attachment omitted (not readable as text): %s\n", f.Name)
+				continue
+			}
 			return "", fmt.Errorf("binary input unsupported: %s", f.Name)
 		}
 		switch f.Name {
