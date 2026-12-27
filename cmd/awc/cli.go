@@ -655,9 +655,9 @@ func runtimeCmd(ctx context.Context, args []string) bool {
 func inProcessWorker(serverURL string) func(context.Context, managed.WorkerSpec) error {
 	return func(ctx context.Context, spec managed.WorkerSpec) error {
 		backends := map[string]harness.Backend{
-			daemon.PiHarness:     pi.Backend{Binary: "pi"},
-			daemon.CodexHarness:  codex.Backend{Binary: "codex"},
-			daemon.ClaudeHarness: claude.Backend{Binary: "claude"},
+			daemon.PiHarness:       pi.Backend{Binary: "pi"},
+			daemon.CodexHarness:    codex.Backend{Binary: "codex"},
+			daemon.ClaudeHarness:   claude.Backend{Binary: "claude"},
 			daemon.OpencodeHarness: opencode.Backend{Binary: "opencode"},
 		}
 		backend, ok := backends[spec.Harness]
