@@ -117,14 +117,20 @@ func (c *checkout) publishWithHooks(ctx context.Context, h *taskhooks.Set) error
 			return err
 		}
 		_, pushErr := run("push", "--no-follow-tags", "--", c.remote, c.head+":"+ref)
-		if !check() && c.diverged(ctx, run, ref) {
+		if tip, rewind := c.divergedAfterRejected(ctx, run, ref, check); rewind {
 			// A retry or continue of the same delivery round starts from the platform base while
 			// the branch already holds an earlier push, so the new commit is not a fast-forward.
 			// Replaying it onto the remote tip keeps both histories instead of failing the task.
 			if rebaseErr := c.rebaseOntoRemote(ctx, run, ref); rebaseErr == nil {
 				_, pushErr = run("push", "--no-follow-tags", "--", c.remote, c.head+":"+ref)
 			} else {
-				pushErr = fmt.Errorf("%v; rebase onto remote branch failed: %w", pushErr, rebaseErr)
+				// The delivery branch belongs to this package, so a retry that edits the same
+				// lines replaces its own earlier tip. The lease pins the tip observed above:
+				// a branch that moved since then still fails instead of losing work.
+				_, pushErr = run("push", "--no-follow-tags", "--force-with-lease="+ref+":"+tip, "--", c.remote, c.head+":"+ref)
+				if !check() {
+					pushErr = fmt.Errorf("%v; rebase onto remote branch failed: %w", pushErr, rebaseErr)
+				}
 			}
 		}
 		if !check() {
@@ -135,23 +141,33 @@ func (c *checkout) publishWithHooks(ctx context.Context, h *taskhooks.Set) error
 	return nil
 }
 
-// diverged reports whether the remote branch exists and is not an ancestor of the local head.
-func (c *checkout) diverged(ctx context.Context, run func(...string) ([]byte, error), ref string) bool {
+// divergedAfterRejected fetches only when the push did not land, so a normal publish costs no
+// extra round trip.
+func (c *checkout) divergedAfterRejected(ctx context.Context, run func(...string) ([]byte, error), ref string, landed func() bool) (string, bool) {
+	if landed() {
+		return "", false
+	}
+	return c.diverged(ctx, run, ref)
+}
+
+// diverged reports the remote tip when the branch exists and is not an ancestor of the local
+// head, which is the only case where the branch has to be replayed or replaced.
+func (c *checkout) diverged(ctx context.Context, run func(...string) ([]byte, error), ref string) (string, bool) {
 	if _, err := run("fetch", "--no-tags", "--", c.remote, ref); err != nil {
-		return false
+		return "", false
 	}
 	tip, err := c.git(ctx, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
 	if err != nil {
-		return false
+		return "", false
 	}
 	remote := strings.TrimSpace(string(tip))
 	if remote == "" || remote == c.head {
-		return false
+		return "", false
 	}
 	if _, err := c.git(ctx, "merge-base", "--is-ancestor", remote, c.head); err == nil {
-		return false
+		return "", false
 	}
-	return true
+	return remote, true
 }
 
 // rebaseOntoRemote replays the delivery commit on top of the fetched remote tip.

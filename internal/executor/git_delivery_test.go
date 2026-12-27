@@ -380,6 +380,52 @@ func TestGitDeliveryRebasesOntoBranchPushedByEarlierAttempt(t *testing.T) {
 	}
 }
 
+// A retry that edits the same lines as its own earlier push cannot be replayed, so it replaces
+// the delivery branch tip under a lease instead of failing the task.
+func TestGitDeliveryRetryReplacesItsOwnConflictingTip(t *testing.T) {
+	f := newGitFixture(t)
+	dir, repos := prepareFixture(t, f.pkg)
+	first := &repos[0]
+	path := filepath.Join(first.workDir, "shared.txt")
+	if err := os.WriteFile(path, []byte("one\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(message string) string {
+		b, _ := json.Marshal(codeReply{Success: true, Summary: message,
+			Repositories: []deliveryIntent{{"project", "push", "feature/conflict", message}}})
+		return string(b)
+	}
+	if _, err := prepareDelivery(t.Context(), dir, "id-1", "thread", reply("first"), repos, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.publish(t.Context()); err != nil {
+		t.Fatalf("first publish: %v", err)
+	}
+	earlier := testGit(t, "--git-dir", f.remote, "rev-parse", "refs/heads/feature/conflict")
+
+	retryDir, retryRepos := prepareFixture(t, f.pkg)
+	second := &retryRepos[0]
+	if err := os.WriteFile(filepath.Join(second.workDir, "shared.txt"), []byte("two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareDelivery(t.Context(), retryDir, "id-2", "thread", reply("second"), retryRepos, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.publish(t.Context()); err != nil {
+		t.Fatalf("retry publish: %v", err)
+	}
+	tip := testGit(t, "--git-dir", f.remote, "rev-parse", "refs/heads/feature/conflict")
+	if tip != second.head {
+		t.Fatalf("retry tip not replaced: %s", tip)
+	}
+	if tip == earlier {
+		t.Fatal("branch still points at the first attempt")
+	}
+	if content := testGit(t, "--git-dir", f.remote, "show", tip+":shared.txt"); content != "two" {
+		t.Fatalf("retry content not delivered: %q", content)
+	}
+}
+
 // A step that changed nothing (review, verification) must not be failed for answering in prose.
 func TestProseReplyIsAcceptedWhenNoRepositoryChanged(t *testing.T) {
 	f := newGitFixture(t)
