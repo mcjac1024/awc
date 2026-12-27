@@ -93,6 +93,8 @@ func cliName(harness string) string {
 		return "claude"
 	case "codex":
 		return "codex"
+	case "opencode":
+		return "opencode"
 	default:
 		return harness
 	}
@@ -130,6 +132,8 @@ func providerLaunch(providerID string) (harness string, flag string) {
 		return "claude", "--claude"
 	case "codex":
 		return "codex", "--codex"
+	case "opencode":
+		return "opencode", "--opencode"
 	default:
 		return providerID, ""
 	}

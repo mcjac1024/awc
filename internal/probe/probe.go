@@ -41,6 +41,7 @@ var Descriptors = []Descriptor{
 	{Name: "pi", Commands: []string{"pi", "omp"}, Capabilities: []string{"model", "reasoning", "contextWindow"}},
 	{Name: "codex", Commands: []string{"codex"}, Capabilities: []string{"model", "reasoning"}},
 	{Name: "claude", Commands: []string{"claude"}, Capabilities: []string{"model", "reasoning"}},
+	{Name: "opencode", Commands: []string{"opencode"}, Capabilities: []string{"model", "reasoning"}},
 }
 
 // versionTimeout bounds a single `--version` probe. A CLI that hangs must not

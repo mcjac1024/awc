@@ -26,6 +26,7 @@ import (
 	"github.com/mcjac1024/awc/internal/harness"
 	"github.com/mcjac1024/awc/internal/harness/claude"
 	"github.com/mcjac1024/awc/internal/harness/codex"
+	"github.com/mcjac1024/awc/internal/harness/opencode"
 	"github.com/mcjac1024/awc/internal/harness/pi"
 	"github.com/mcjac1024/awc/internal/managed"
 	"github.com/mcjac1024/awc/internal/probe"
@@ -657,6 +658,7 @@ func inProcessWorker(serverURL string) func(context.Context, managed.WorkerSpec)
 			daemon.PiHarness:     pi.Backend{Binary: "pi"},
 			daemon.CodexHarness:  codex.Backend{Binary: "codex"},
 			daemon.ClaudeHarness: claude.Backend{Binary: "claude"},
+			daemon.OpencodeHarness: opencode.Backend{Binary: "opencode"},
 		}
 		backend, ok := backends[spec.Harness]
 		if !ok {
@@ -670,6 +672,8 @@ func inProcessWorker(serverURL string) func(context.Context, managed.WorkerSpec)
 				backend = codex.Backend{Binary: spec.CLIPath}
 			case daemon.ClaudeHarness:
 				backend = claude.Backend{Binary: spec.CLIPath}
+			case daemon.OpencodeHarness:
+				backend = opencode.Backend{Binary: spec.CLIPath}
 			}
 		}
 		host, err := os.Hostname()
