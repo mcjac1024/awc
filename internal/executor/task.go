@@ -120,6 +120,9 @@ func (r *runtime) task(ctx context.Context, s *aw.Session, q *aw.TaskDispatch) e
 		}
 		defer func() {
 			r.finish(r.tasks, q.DispatchID)
+			// A verify step can leave a browser or preview server behind; the turn is over,
+			// so nothing may keep running against this task directory.
+			reapWorkspaceProcesses(dir)
 			<-proofDone
 			forgetProof(q.DispatchID)
 		}()

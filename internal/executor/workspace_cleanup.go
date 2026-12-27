@@ -65,6 +65,9 @@ func (r *runtime) cleanupWorkspaces(ctx context.Context, request *aw.WorkitemWor
 		if active {
 			continue
 		}
+		// The task is over, so anything still naming its directory is a leak: a verify step's
+		// browser or preview server survives the model turn otherwise.
+		reapWorkspaceProcesses(filepath.Join(r.dir, entry.Name()))
 		if err := cleanDispatchWorkspace(filepath.Join(r.dir, entry.Name()), id, request); err != nil {
 			log.Printf("workspace cleanup dispatch=%d: %v", id, err)
 		}
