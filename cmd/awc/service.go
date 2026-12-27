@@ -63,8 +63,16 @@ func runtimeResume(ctx context.Context, args []string) bool {
 	if serverURL == "" {
 		serverURL = os.Getenv("AWC_SERVER_URL")
 	}
+	// The supervised entry point must honour the same one-process switch as `awc connect`;
+	// without it a service-installed runtime always forked one child per binding, and a child
+	// restart killed its in-flight dispatch.
+	var workerRunner func(context.Context, managed.WorkerSpec) error
+	if os.Getenv("AWC_WORKER_MODE") != "process" {
+		workerRunner = inProcessWorker(serverURL)
+	}
 	report, err := managed.RunLoop(ctx, managed.LoopOptions{
 		ServerURL:           serverURL,
+		WorkerRunner:        workerRunner,
 		OS:                  osName(),
 		Arch:                archName(),
 		Instance:            serviceInstance(),
