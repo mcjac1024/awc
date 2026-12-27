@@ -179,6 +179,9 @@ func Run(ctx context.Context, cfg aw.Config, dir string, b harness.Backend, sour
 	}
 	r.launch.MemoryMode = effectiveMemoryMode(restartState{}, r.files.MemoryMode, r.files.MemoryRevision)
 	r.dir = identityDir(dir, cfg.BaseURL, cfg.ExecutorID)
+	// Nothing runs yet, so every task directory is historical. A previous process that died
+	// hard never reached its teardown, which is the only other place the reaper runs.
+	r.reapHistoricalWorkspaces()
 	if r.pending, err = c.OpenOutbox(r.dir); err != nil {
 		return err
 	}

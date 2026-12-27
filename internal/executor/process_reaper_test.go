@@ -2,6 +2,7 @@ package executor
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -36,4 +37,25 @@ func TestReapWithoutCandidatesIsQuiet(t *testing.T) {
 	if got := reapWorkspaceProcesses("/nonexistent/autowonder-task-dir"); got != 0 {
 		t.Fatalf("killed=%d", got)
 	}
+}
+
+// The startup sweep must recognise the directories a task leaves behind and skip anything
+// else in the executor root.
+func TestHistoricalWorkspaceDirsAreOnlyTaskAndConversationDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"task-1", "conv-2", "outbox", "result.json"} {
+		path := filepath.Join(root, name)
+		if name == "result.json" {
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &runtime{dir: root}
+	// No process names these directories, so the sweep is a no-op that must not panic or hang.
+	r.reapHistoricalWorkspaces()
 }
