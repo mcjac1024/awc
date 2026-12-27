@@ -88,6 +88,10 @@ tar -xzf "$work/$asset" -C "$work"
 release="$AWC_ROOT/releases/${AWC_VERSION}-${os}-${arch}"
 mkdir -p "$release"
 install -m 700 "$work/awc" "$release/awc"
+# Keep macOS permission grants attached across upgrades when a local identity exists.
+if [ "$(uname -s)" = "Darwin" ] && [ -x "$(dirname "$0")/awc-sign-macos.sh" ]; then
+  "$(dirname "$0")/awc-sign-macos.sh" "$release/awc" || true
+fi
 ln -sfn "$release/awc" "$AWC_ROOT/bin/awc"
 
 # Put the launcher on PATH once, so `awc status` works in a new shell.
