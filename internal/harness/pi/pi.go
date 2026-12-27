@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mcjac1024/awc/internal/harness"
+	"github.com/mcjac1024/awc/internal/harness/hproc"
 	"github.com/mcjac1024/awc/internal/harness/toolbridge"
 )
 
@@ -35,8 +36,7 @@ func (b Backend) command(ctx context.Context, args ...string) *exec.Cmd {
 	if binary == "" {
 		binary = "pi"
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd := hproc.Command(ctx, binary, args...)
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "AUTOWONDER_TOKEN=") && !strings.HasPrefix(entry, "AUTOWONDER_PI_BRIDGE=") {
 			cmd.Env = append(cmd.Env, entry)
@@ -163,7 +163,7 @@ func (b Backend) start(ctx context.Context, dir, bridge string, args ...string) 
 	scan.Buffer(make([]byte, 16384), 32<<20)
 	return &process{cmd: cmd, enc: json.NewEncoder(stdin), scan: scan, stop: cancel}, nil
 }
-func (p *process) close() { p.stop(); p.cmd.Wait() }
+func (p *process) close() { p.stop(); p.cmd.Wait(); hproc.KillGroup(p.cmd) }
 func (p *process) send(command any) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

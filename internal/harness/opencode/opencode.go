@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mcjac1024/awc/internal/harness"
+	"github.com/mcjac1024/awc/internal/harness/hproc"
 	"github.com/mcjac1024/awc/internal/harness/toolbridge"
 )
 
@@ -37,7 +38,7 @@ func (b Backend) binary() string {
 }
 
 func (b Backend) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, b.binary(), args...)
+	cmd := hproc.Command(ctx, b.binary(), args...)
 	cmd.Env = os.Environ()
 	return cmd
 }
@@ -307,6 +308,7 @@ func (b Backend) Run(ctx context.Context, q harness.Request, h harness.Hooks) (h
 		return reply, err
 	}
 	waitErr := cmd.Wait()
+	hproc.KillGroup(cmd)
 	if waitErr != nil {
 		detail := strings.TrimSpace(ansi.ReplaceAllString(stderr.String(), ""))
 		if detail == "" {

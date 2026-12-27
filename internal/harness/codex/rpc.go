@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mcjac1024/awc/internal/harness"
+	"github.com/mcjac1024/awc/internal/harness/hproc"
 )
 
 type frame struct {
@@ -41,7 +42,7 @@ func start(ctx context.Context, binary, dir string, q harness.Request) (*rpc, er
 }
 func startConfigured(ctx context.Context, binary, dir string, q harness.Request, args []string) (*rpc, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, binary, append([]string{"app-server", "--stdio"}, args...)...)
+	cmd := hproc.Command(ctx, binary, append([]string{"app-server", "--stdio"}, args...)...)
 	cmd.Dir = dir
 	// Never pass the executor's platform credential to the child.
 	for _, v := range os.Environ() {
@@ -79,7 +80,7 @@ func (r *rpc) close()           { r.cancel(); <-r.done }
 func (r *rpc) send(v any) error { r.write.Lock(); defer r.write.Unlock(); return r.enc.Encode(v) }
 func (r *rpc) read(ctx context.Context, out io.Reader, q harness.Request) {
 	defer close(r.done)
-	defer r.cmd.Wait()
+	defer func() { r.cmd.Wait(); hproc.KillGroup(r.cmd) }()
 	var workers sync.WaitGroup
 	var pending sync.Map
 	previousTool := make(chan struct{})

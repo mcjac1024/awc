@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mcjac1024/awc/internal/harness"
+	"github.com/mcjac1024/awc/internal/harness/hproc"
 	"github.com/mcjac1024/awc/internal/harness/toolbridge"
 )
 
@@ -35,8 +36,7 @@ func (b Backend) command(ctx context.Context, args ...string) *exec.Cmd {
 			}
 		}
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd := hproc.Command(ctx, binary, args...)
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "AUTOWONDER_TOKEN=") {
 			cmd.Env = append(cmd.Env, v)
@@ -323,7 +323,9 @@ func (b Backend) Run(ctx context.Context, q harness.Request, h harness.Hooks) (h
 	if err = scan.Err(); err != nil {
 		return reply, err
 	}
-	if err = cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	hproc.KillGroup(cmd)
+	if err != nil {
 		return reply, err
 	}
 	if !gotResult || reply.Session == "" {
